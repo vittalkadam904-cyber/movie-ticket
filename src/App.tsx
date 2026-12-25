@@ -1,0 +1,198 @@
+import { useEffect, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { auth, testFirestoreConnection } from './lib/firebase';
+import {
+  getUserRole,
+  subscribeShowAndInventory,
+} from './lib/cinemaService';
+import {
+  DEFAULT_INVENTORY,
+  DEFAULT_SHOW,
+  type AdminRole,
+  type Inventory,
+  type ShowConfig,
+  type TicketPass,
+} from './types/cinema';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { Navbar, type AppRoute } from './components/Navbar';
+import { HomePage } from './pages/HomePage';
+import { BookingPage } from './pages/BookingPage';
+import { TicketPage } from './pages/TicketPage';
+import { ScannerPage } from './pages/ScannerPage';
+import { AdminPage } from './pages/AdminPage';
+
+function parseRoute(pathname: string): { route: AppRoute; shareToken?: string } {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/book') return { route: 'book' };
+  if (clean === '/scanner') return { route: 'scanner' };
+  if (clean === '/admin') return { route: 'admin' };
+  if (clean.startsWith('/ticket/')) {
+    const token = clean.slice('/ticket/'.length).trim();
+    return { route: 'ticket', shareToken: token || undefined };
+  }
+  return { route: 'home' };
+}
+
+function CinemaApp() {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [show, setShow] = useState<ShowConfig>(DEFAULT_SHOW);
+  const [inventory, setInventory] = useState<Inventory>(DEFAULT_INVENTORY);
+  const [inventoryInitialized, setInventoryInitialized] = useState(false);
+
+  const [user, setUser] = useState<User | null>(null);
+  const [role, setRole] = useState<AdminRole | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  const [recentConfirmation, setRecentConfirmation] = useState<{
+    bookingId: string;
+    totalAmount: number;
+    passes: TicketPass[];
+  } | null>(null);
+
+  const navigate = (path: string) => {
+    if (path !== window.location.pathname) {
+      window.history.pushState({}, '', path);
+    }
+    setPathname(path);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    void testFirestoreConnection();
+
+    const unsubData = subscribeShowAndInventory(({ show: s, inventory: i, initialized }) => {
+      setShow(s);
+      setInventory(i);
+      setInventoryInitialized(initialized);
+    });
+
+    const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      if (nextUser) {
+        const resolved = await getUserRole(
+          nextUser.uid,
+          nextUser.email,
+          nextUser.emailVerified,
+        );
+        setRole(resolved);
+      } else {
+        setRole(null);
+      }
+      setAuthReady(true);
+    });
+
+    return () => {
+      unsubData();
+      unsubAuth();
+    };
+  }, []);
+
+  const { route, shareToken } = parseRoute(pathname);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F7F5F0] text-[#141311]">
+      <Navbar currentRoute={route} onNavigate={navigate} />
+
+      <main className="flex-1">
+        {route === 'home' && (
+          <HomePage show={show} inventory={inventory} onNavigate={navigate} />
+        )}
+        {route === 'book' && (
+          <BookingPage
+            show={show}
+            inventory={inventory}
+            initialized={inventoryInitialized}
+            onBookingComplete={(result) => {
+              setRecentConfirmation({
+                bookingId: result.bookingId,
+                totalAmount: result.totalAmount,
+                passes: result.passes,
+              });
+              const firstToken = result.passes[0]?.shareToken;
+              navigate(firstToken ? `/ticket/${firstToken}` : '/book');
+            }}
+            onNavigate={navigate}
+          />
+        )}
+        {route === 'ticket' && (
+          <TicketPage
+            shareToken={shareToken}
+            recentConfirmation={recentConfirmation}
+            onNavigate={navigate}
+          />
+        )}
+        {route === 'scanner' && (
+          <ScannerPage
+            user={user}
+            role={role}
+            authReady={authReady}
+            onNavigate={navigate}
+          />
+        )}
+        {route === 'admin' && (
+          <AdminPage
+            user={user}
+            role={role}
+            authReady={authReady}
+            show={show}
+            inventory={inventory}
+            onNavigate={navigate}
+          />
+        )}
+      </main>
+
+      <footer className="border-t border-[#DFD9CE] bg-[#F7F5F0] print:hidden">
+        <div className="max-w-6xl mx-auto px-5 sm:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#63605A]">
+          <span className="font-display text-lg text-[#141311]">Mini Cinema</span>
+          <div className="flex items-center gap-6">
+            <a
+              href="/book"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/book');
+              }}
+              className="hover:text-[#141311] transition-colors"
+            >
+              Book
+            </a>
+            <a
+              href="/scanner"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/scanner');
+              }}
+              className="hover:text-[#141311] transition-colors"
+            >
+              Scanner
+            </a>
+            <a
+              href="/admin"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/admin');
+              }}
+              className="hover:text-[#141311] transition-colors"
+            >
+              Admin
+            </a>
+          </div>
+          <span>© {new Date().getFullYear()} Mini Cinema</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <CinemaApp />
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,462 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidToken(tok) {
+      return tok is string && tok.size() >= 32 && tok.size() <= 96 && tok.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Bootstrapped Admin (verified email only) or active ADMIN registry record
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'vittalkadam904@gmail.com';
+    }
+    function hasRole(allowedRoles) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/admin_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/admin_users/$(request.auth.uid)).data.role in allowedRoles;
+    }
+    function isAdmin() {
+      return isBootstrapAdmin() || hasRole(['ADMIN']);
+    }
+    function isStaff() {
+      return isBootstrapAdmin() || hasRole(['ADMIN', 'STAFF']);
+    }
+
+    // Validation blueprints
+    function isValidShow(data) {
+      return data.keys().hasAll(['showId', 'title', 'subtitle', 'showDate', 'showTime', 'venue', 'updatedAt'])
+        && data.keys().hasOnly(['showId', 'title', 'subtitle', 'showDate', 'showTime', 'venue', 'updatedAt'])
+        && data.showId is string && data.showId.size() >= 1 && data.showId.size() <= 64
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.subtitle is string && data.subtitle.size() <= 200
+        && data.showDate is string && data.showDate.size() >= 8 && data.showDate.size() <= 20
+        && data.showTime is string && data.showTime.size() >= 3 && data.showTime.size() <= 20
+        && data.venue is string && data.venue.size() >= 1 && data.venue.size() <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventory(data) {
+      return data.keys().hasAll([
+          'showId', 'premiumBedsTotal', 'premiumBedsBooked', 'premiumBedPrice',
+          'normalChairsTotal', 'normalChairsBooked', 'normalChairPrice', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'showId', 'premiumBedsTotal', 'premiumBedsBooked', 'premiumBedPrice',
+          'normalChairsTotal', 'normalChairsBooked', 'normalChairPrice', 'updatedAt'
+        ])
+        && data.showId is string && data.showId.size() >= 1 && data.showId.size() <= 64
+        && data.premiumBedsTotal is int && data.premiumBedsTotal >= 0 && data.premiumBedsTotal <= 200
+        && data.premiumBedsBooked is int && data.premiumBedsBooked >= 0 && data.premiumBedsBooked <= data.premiumBedsTotal
+        && data.premiumBedPrice is int && data.premiumBedPrice >= 1 && data.premiumBedPrice <= 10000
+        && data.normalChairsTotal is int && data.normalChairsTotal >= 0 && data.normalChairsTotal <= 200
+        && data.normalChairsBooked is int && data.normalChairsBooked >= 0 && data.normalChairsBooked <= data.normalChairsTotal
+        && data.normalChairPrice is int && data.normalChairPrice >= 1 && data.normalChairPrice <= 10000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['customerId', 'name', 'mobile', 'createdAt'])
+        && data.keys().hasOnly(['customerId', 'name', 'mobile', 'createdAt'])
+        && isValidId(data.customerId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.mobile is string && data.mobile.size() >= 10 && data.mobile.size() <= 15
+        && data.mobile.matches('^[0-9+\\-\\s]{10,15}$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'bookingId', 'customerId', 'customerName', 'mobile',
+          'showId', 'showTitle', 'showDate', 'showTime',
+          'premiumBedQty', 'normalChairQty', 'totalTickets', 'totalAmount',
+          'paymentStatus', 'bookingStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bookingId', 'customerId', 'customerName', 'mobile',
+          'showId', 'showTitle', 'showDate', 'showTime',
+          'premiumBedQty', 'normalChairQty', 'totalTickets', 'totalAmount',
+          'paymentStatus', 'bookingStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.bookingId)
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.mobile is string && data.mobile.size() >= 10 && data.mobile.size() <= 15
+        && data.showId is string && data.showId.size() >= 1 && data.showId.size() <= 64
+        && data.showTitle is string && data.showTitle.size() >= 1 && data.showTitle.size() <= 120
+        && data.showDate is string && data.showDate.size() >= 8 && data.showDate.size() <= 20
+        && data.showTime is string && data.showTime.size() >= 3 && data.showTime.size() <= 20
+        && data.premiumBedQty is int && data.premiumBedQty >= 0 && data.premiumBedQty <= 20
+        && data.normalChairQty is int && data.normalChairQty >= 0 && data.normalChairQty <= 20
+        && data.totalTickets is int && data.totalTickets == (data.premiumBedQty + data.normalChairQty)
+        && data.totalTickets >= 1 && data.totalTickets <= 20
+        && data.totalAmount is int && data.totalAmount >= 0 && data.totalAmount <= 200000
+        && data.paymentStatus in ['PAY_AT_COUNTER', 'PAID', 'CANCELLED']
+        && data.bookingStatus in ['CONFIRMED', 'CANCELLED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasAll([
+          'ticketId', 'bookingId', 'qrToken', 'shareToken',
+          'customerName', 'mobile', 'category', 'seatLabel', 'price',
+          'showTitle', 'showDate', 'showTime', 'status', 'paymentStatus',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ticketId', 'bookingId', 'qrToken', 'shareToken',
+          'customerName', 'mobile', 'category', 'seatLabel', 'price',
+          'showTitle', 'showDate', 'showTime', 'status', 'paymentStatus',
+          'createdAt', 'updatedAt',
+          'scannedAt', 'scannedByUid', 'scannedByEmail',
+          'cancelledAt', 'cancelledByEmail'
+        ])
+        && isValidId(data.ticketId)
+        && isValidId(data.bookingId)
+        && isValidToken(data.qrToken)
+        && isValidToken(data.shareToken)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && data.mobile is string && data.mobile.size() >= 10 && data.mobile.size() <= 15
+        && data.category in ['PREMIUM_BED', 'NORMAL_CHAIR']
+        && data.seatLabel is string && data.seatLabel.size() >= 2 && data.seatLabel.size() <= 32
+        && data.price is int && data.price >= 1 && data.price <= 10000
+        && data.showTitle is string && data.showTitle.size() >= 1 && data.showTitle.size() <= 120
+        && data.showDate is string && data.showDate.size() >= 8 && data.showDate.size() <= 20
+        && data.showTime is string && data.showTime.size() >= 3 && data.showTime.size() <= 20
+        && data.status in ['UNUSED', 'USED', 'CANCELLED', 'EXPIRED']
+        && data.paymentStatus in ['PAY_AT_COUNTER', 'PAID', 'CANCELLED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('scannedByUid' in data) || (data.scannedByUid is string && data.scannedByUid.size() <= 128))
+        && (!('scannedByEmail' in data) || (data.scannedByEmail is string && data.scannedByEmail.size() <= 160))
+        && (!('cancelledByEmail' in data) || (data.cancelledByEmail is string && data.cancelledByEmail.size() <= 160));
+    }
+
+    function isValidTicketPass(data) {
+      return data.keys().hasAll([
+          'shareToken', 'ticketId', 'bookingId', 'qrToken',
+          'holderName', 'category', 'seatLabel', 'price',
+          'showTitle', 'showDate', 'showTime', 'venue',
+          'status', 'paymentStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shareToken', 'ticketId', 'bookingId', 'qrToken',
+          'holderName', 'category', 'seatLabel', 'price',
+          'showTitle', 'showDate', 'showTime', 'venue',
+          'status', 'paymentStatus', 'createdAt', 'updatedAt', 'scannedAt'
+        ])
+        && isValidToken(data.shareToken)
+        && isValidId(data.ticketId)
+        && isValidId(data.bookingId)
+        && isValidToken(data.qrToken)
+        && data.holderName is string && data.holderName.size() >= 2 && data.holderName.size() <= 80
+        && data.category in ['PREMIUM_BED', 'NORMAL_CHAIR']
+        && data.seatLabel is string && data.seatLabel.size() >= 2 && data.seatLabel.size() <= 32
+        && data.price is int && data.price >= 1 && data.price <= 10000
+        && data.showTitle is string && data.showTitle.size() >= 1 && data.showTitle.size() <= 120
+        && data.showDate is string && data.showDate.size() >= 8 && data.showDate.size() <= 20
+        && data.showTime is string && data.showTime.size() >= 3 && data.showTime.size() <= 20
+        && data.venue is string && data.venue.size() >= 1 && data.venue.size() <= 100
+        && data.status in ['UNUSED', 'USED', 'CANCELLED', 'EXPIRED']
+        && data.paymentStatus in ['PAY_AT_COUNTER', 'PAID', 'CANCELLED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQrToken(data) {
+      return data.keys().hasAll(['qrToken', 'ticketId', 'bookingId', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['qrToken', 'ticketId', 'bookingId', 'status', 'updatedAt'])
+        && isValidToken(data.qrToken)
+        && isValidId(data.ticketId)
+        && isValidId(data.bookingId)
+        && data.status in ['UNUSED', 'USED', 'CANCELLED', 'EXPIRED']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScanHistory(data) {
+      return data.keys().hasAll([
+          'scanEventId', 'ticketId', 'bookingId', 'customerName',
+          'result', 'reason', 'staffUid', 'staffEmail', 'scannedAt'
+        ])
+        && data.keys().hasOnly([
+          'scanEventId', 'ticketId', 'bookingId', 'customerName',
+          'result', 'reason', 'staffUid', 'staffEmail', 'scannedAt'
+        ])
+        && isValidId(data.scanEventId)
+        && data.ticketId is string && data.ticketId.size() <= 64
+        && data.bookingId is string && data.bookingId.size() <= 64
+        && data.customerName is string && data.customerName.size() <= 80
+        && data.result in ['ACCEPTED', 'REJECTED']
+        && data.reason is string && data.reason.size() <= 120
+        && data.staffUid is string && data.staffUid.size() <= 128
+        && data.staffEmail is string && data.staffEmail.size() <= 160
+        && data.scannedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() <= 80
+        && data.role in ['ADMIN', 'STAFF']
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncEvent(data) {
+      return data.keys().hasAll(['eventId', 'entityType', 'entityId', 'payload', 'status', 'attempts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['eventId', 'entityType', 'entityId', 'payload', 'status', 'attempts', 'lastError', 'createdAt', 'updatedAt', 'syncedAt'])
+        && isValidId(data.eventId)
+        && data.entityType in ['BOOKING', 'TICKET', 'SCAN', 'INVENTORY']
+        && isValidId(data.entityId)
+        && data.payload is map
+        && !('qrToken' in data.payload)
+        && data.status in ['PENDING', 'SYNCED', 'FAILED']
+        && data.attempts is int && data.attempts >= 0 && data.attempts <= 100
+        && (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncMeta(data) {
+      return data.keys().hasAll(['status', 'updatedAt'])
+        && data.keys().hasOnly(['status', 'lastSyncedAt', 'lastError', 'updatedAt'])
+        && data.status in ['CONNECTED', 'DISCONNECTED', 'ERROR']
+        && (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 300))
+        && data.updatedAt is timestamp;
+    }
+
+    // Startup connectivity check
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Show configuration (public read, admin write)
+    match /shows/{showId} {
+      allow get: if isValidId(showId);
+      allow create, update: if isAdmin() && isValidId(showId) && isValidShow(incoming()) && incoming().updatedAt == request.time;
+    }
+
+    // Inventory (public read, admin full update, atomic booking increment)
+    match /inventory/{inventoryId} {
+      allow get: if isValidId(inventoryId);
+      allow create: if isAdmin() && isValidId(inventoryId) && isValidInventory(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(inventoryId) && isValidInventory(incoming()) && incoming().updatedAt == request.time && (
+        isAdmin() || (
+          inventoryId == 'current'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['premiumBedsBooked', 'normalChairsBooked', 'updatedAt'])
+          && incoming().premiumBedsBooked >= existing().premiumBedsBooked
+          && incoming().normalChairsBooked >= existing().normalChairsBooked
+          && ((incoming().premiumBedsBooked - existing().premiumBedsBooked) + (incoming().normalChairsBooked - existing().normalChairsBooked)) >= 1
+          && ((incoming().premiumBedsBooked - existing().premiumBedsBooked) + (incoming().normalChairsBooked - existing().normalChairsBooked)) <= 20
+        )
+      );
+    }
+
+    // Customers (PII strictly isolated — create-only during booking, admin read)
+    match /customers/{customerId} {
+      allow create: if isValidId(customerId) && isValidCustomer(incoming()) && incoming().createdAt == request.time;
+      allow get: if isAdmin() && isValidId(customerId);
+      allow list: if isAdmin();
+    }
+
+    // Bookings (atomic inventory-coupled creation, staff read, admin update)
+    match /bookings/{bookingId} {
+      allow create: if isValidId(bookingId)
+        && isValidBooking(incoming())
+        && incoming().bookingId == bookingId
+        && incoming().bookingStatus == 'CONFIRMED'
+        && incoming().paymentStatus == 'PAY_AT_COUNTER'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().totalAmount == (
+          incoming().premiumBedQty * get(/databases/$(database)/documents/inventory/current).data.premiumBedPrice
+          + incoming().normalChairQty * get(/databases/$(database)/documents/inventory/current).data.normalChairPrice
+        )
+        && getAfter(/databases/$(database)/documents/inventory/current).data.premiumBedsBooked
+          >= get(/databases/$(database)/documents/inventory/current).data.premiumBedsBooked + incoming().premiumBedQty
+        && getAfter(/databases/$(database)/documents/inventory/current).data.normalChairsBooked
+          >= get(/databases/$(database)/documents/inventory/current).data.normalChairsBooked + incoming().normalChairQty;
+      allow get: if isStaff() && isValidId(bookingId);
+      allow list: if isStaff();
+      allow update: if isAdmin()
+        && isValidId(bookingId)
+        && isValidBooking(incoming())
+        && incoming().bookingId == existing().bookingId
+        && incoming().customerId == existing().customerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['bookingStatus', 'paymentStatus', 'updatedAt']);
+    }
+
+    // Tickets (authoritative individual pass, atomic forward-only status transition)
+    match /tickets/{ticketId} {
+      allow create: if isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().ticketId == ticketId
+        && incoming().status == 'UNUSED'
+        && incoming().paymentStatus == 'PAY_AT_COUNTER'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+        && existsAfter(/databases/$(database)/documents/qr_tokens/$(incoming().qrToken))
+        && existsAfter(/databases/$(database)/documents/ticket_passes/$(incoming().shareToken));
+      allow get: if isStaff() && isValidId(ticketId);
+      allow list: if isStaff();
+      allow update: if isStaff()
+        && isValidId(ticketId)
+        && isValidTicket(incoming())
+        && incoming().ticketId == existing().ticketId
+        && incoming().bookingId == existing().bookingId
+        && incoming().qrToken == existing().qrToken
+        && incoming().shareToken == existing().shareToken
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Staff redeems an UNUSED ticket (terminal forward transition)
+          (
+            existing().status == 'UNUSED'
+            && incoming().status == 'USED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'scannedAt', 'scannedByUid', 'scannedByEmail', 'updatedAt'])
+            && incoming().scannedAt == request.time
+            && incoming().scannedByUid == request.auth.uid
+            && incoming().scannedByEmail == request.auth.token.email
+          ) ||
+          // Action 2: Admin cancels an UNUSED ticket
+          (
+            isAdmin()
+            && existing().status == 'UNUSED'
+            && incoming().status == 'CANCELLED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelledAt', 'cancelledByEmail', 'updatedAt'])
+            && incoming().cancelledAt == request.time
+            && incoming().cancelledByEmail == request.auth.token.email
+          ) ||
+          // Action 3: Admin updates payment status
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt'])
+          )
+        );
+    }
+
+    // Public non-PII digital admission passes (exact unguessable token lookup only)
+    match /ticket_passes/{shareToken} {
+      allow get: if isValidToken(shareToken);
+      allow create: if isValidToken(shareToken)
+        && isValidTicketPass(incoming())
+        && incoming().shareToken == shareToken
+        && incoming().status == 'UNUSED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidToken(shareToken)
+        && isValidTicketPass(incoming())
+        && incoming().shareToken == existing().shareToken
+        && incoming().ticketId == existing().ticketId
+        && incoming().qrToken == existing().qrToken
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().status == 'UNUSED'
+            && incoming().status == 'USED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'scannedAt', 'updatedAt'])
+            && incoming().scannedAt == request.time
+          ) ||
+          (
+            isAdmin()
+            && existing().status == 'UNUSED'
+            && incoming().status == 'CANCELLED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'updatedAt'])
+          )
+        );
+    }
+
+    // O(1) QR token lookup index for scanning staff (zero PII)
+    match /qr_tokens/{qrToken} {
+      allow get: if isStaff() && isValidToken(qrToken);
+      allow create: if isValidToken(qrToken)
+        && isValidQrToken(incoming())
+        && incoming().qrToken == qrToken
+        && incoming().status == 'UNUSED'
+        && incoming().updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidToken(qrToken)
+        && isValidQrToken(incoming())
+        && incoming().qrToken == existing().qrToken
+        && incoming().ticketId == existing().ticketId
+        && incoming().bookingId == existing().bookingId
+        && existing().status == 'UNUSED'
+        && incoming().status in ['USED', 'CANCELLED']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+    }
+
+    // Immutable scan history audit trail
+    match /scan_history/{scanEventId} {
+      allow create: if isStaff()
+        && isValidId(scanEventId)
+        && isValidScanHistory(incoming())
+        && incoming().scanEventId == scanEventId
+        && incoming().scannedAt == request.time
+        && incoming().staffUid == request.auth.uid
+        && incoming().staffEmail == request.auth.token.email;
+      allow get: if isStaff() && isValidId(scanEventId);
+      allow list: if isStaff();
+    }
+
+    // Admin & staff role registry
+    match /admin_users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdminUser(incoming()) && incoming().uid == uid && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // Google Sheets reliable outbox queue (strictly strips qrToken secrets)
+    match /sync_queue/{eventId} {
+      allow create: if isValidId(eventId)
+        && isValidSyncEvent(incoming())
+        && incoming().eventId == eventId
+        && incoming().status == 'PENDING'
+        && incoming().attempts == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow get: if isStaff() && isValidId(eventId);
+      allow list: if isStaff();
+      allow update: if isStaff()
+        && isValidId(eventId)
+        && isValidSyncEvent(incoming())
+        && incoming().eventId == existing().eventId
+        && incoming().entityType == existing().entityType
+        && incoming().entityId == existing().entityId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempts', 'lastError', 'syncedAt', 'updatedAt']);
+    }
+
+    // Google Sheets sync status metadata
+    match /sync_meta/{metaId} {
+      allow get: if isStaff() && isValidId(metaId);
+      allow create, update: if isStaff() && isValidId(metaId) && isValidSyncMeta(incoming()) && incoming().updatedAt == request.time;
+    }
+  }
+}

@@ -1,0 +1,269 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-ivory: #f7f5f0;
+  --color-linen: #efece5;
+  --color-paper: #fcfbf8;
+  --color-charcoal: #141311;
+  --color-ink-muted: #63605a;
+  --color-hairline: #dfd9ce;
+  --color-bronze: #8c6f47;
+  --color-bronze-dark: #6f5634;
+  --color-success: #2e5e43;
+  --color-success-bg: #edf3ef;
+  --color-error: #8c3535;
+  --color-error-bg: #f6eeee;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-ivory);
+    color: var(--color-charcoal);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: var(--color-ivory);
+    color: var(--color-charcoal);
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    outline-color: var(--color-bronze);
+  }
+}
+
+.font-display {
+  font-family: var(--font-serif);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle cotton archival paper grain for physical ticket surfaces */
+.ticket-paper {
+  background-color: #fcfbf8;
+  background-image:
+    radial-gradient(rgba(20, 19, 17, 0.025) 1px, transparent 0),
+    radial-gradient(rgba(140, 111, 71, 0.02) 1px, transparent 0);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+}
+
+/* Refined ticket stub perforation notches */
+.ticket-notch-top {
+  position: relative;
+}
+
+.ticket-notch-top::before,
+.ticket-notch-top::after {
+  content: "";
+  position: absolute;
+  top: -11px;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background-color: var(--color-ivory);
+  border: 1px solid #dfd9ce;
+  z-index: 2;
+}
+
+.ticket-notch-top::before {
+  left: -11px;
+}
+
+.ticket-notch-top::after {
+  right: -11px;
+}
+
+@media (min-width: 768px) {
+  .ticket-notch-side::before,
+  .ticket-notch-side::after {
+    content: "";
+    position: absolute;
+    left: -11px;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    background-color: var(--color-ivory);
+    border: 1px solid #dfd9ce;
+    z-index: 2;
+  }
+
+  .ticket-notch-side::before {
+    top: -11px;
+  }
+
+  .ticket-notch-side::after {
+    bottom: -11px;
+  }
+}
+
+/* Editorial underline hover transition */
+.nav-link {
+  position: relative;
+}
+
+.nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 1px;
+  background-color: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.nav-link:hover::after,
+.nav-link[data-active="true"]::after {
+  transform: scaleX(1);
+}
+
+/* Quiet fade/lift transition for view switches and confirmations */
+@keyframes editorial-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-editorial-enter {
+  animation: editorial-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes scan-confirm {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-scan-confirm {
+  animation: scan-confirm 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes check-badge-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.78);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes check-fill-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes check-circle-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes check-stroke-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes check-ring-expand {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.34);
+  }
+}
+
+.animate-check-badge-pop {
+  animation: check-badge-pop 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-check-fill-in {
+  animation: check-fill-in 260ms ease-out both;
+}
+
+.animate-check-circle-draw {
+  animation: check-circle-draw 420ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.animate-check-stroke-draw {
+  animation: check-stroke-draw 320ms cubic-bezier(0.16, 1, 0.3, 1) 280ms forwards;
+}
+
+.animate-check-stroke-draw-delay {
+  animation: check-stroke-draw 260ms cubic-bezier(0.16, 1, 0.3, 1) 400ms forwards;
+}
+
+.animate-check-ring-expand {
+  animation: check-ring-expand 820ms cubic-bezier(0.16, 1, 0.3, 1) 360ms both;
+}
+
+/* Override html5-qrcode default chrome so scanner matches editorial styling */
+#qr-reader {
+  border: none !important;
+  background: #141311 !important;
+}
+
+#qr-reader video {
+  object-fit: cover !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+#qr-reader__scan_region img {
+  display: none !important;
+}
+
+#qr-reader__dashboard {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-delay: 0ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,315 @@
+{
+  "entities": {
+    "ShowConfig": {
+      "title": "ShowConfig",
+      "description": "Active screening metadata configured by administrators.",
+      "type": "object",
+      "properties": {
+        "showId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 200 },
+        "showDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "showTime": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "venue": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["showId", "title", "showDate", "showTime", "venue", "updatedAt"]
+    },
+    "Inventory": {
+      "title": "Inventory",
+      "description": "Real-time seat inventory and pricing for the active screening.",
+      "type": "object",
+      "properties": {
+        "showId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "premiumBedsTotal": { "type": "integer" },
+        "premiumBedsBooked": { "type": "integer" },
+        "premiumBedPrice": { "type": "integer" },
+        "normalChairsTotal": { "type": "integer" },
+        "normalChairsBooked": { "type": "integer" },
+        "normalChairPrice": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "showId",
+        "premiumBedsTotal",
+        "premiumBedsBooked",
+        "premiumBedPrice",
+        "normalChairsTotal",
+        "normalChairsBooked",
+        "normalChairPrice",
+        "updatedAt"
+      ]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Isolated customer PII record accessible only to administrators.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "mobile": { "type": "string", "minLength": 10, "maxLength": 15, "pattern": "^[0-9+\\-\\s]{10,15}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "name", "mobile", "createdAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Cinema reservation record referencing customer and inventory quantities.",
+      "type": "object",
+      "properties": {
+        "bookingId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "mobile": { "type": "string", "minLength": 10, "maxLength": 15 },
+        "showId": { "type": "string", "maxLength": 64 },
+        "showTitle": { "type": "string", "maxLength": 120 },
+        "showDate": { "type": "string", "maxLength": 20 },
+        "showTime": { "type": "string", "maxLength": 20 },
+        "premiumBedQty": { "type": "integer" },
+        "normalChairQty": { "type": "integer" },
+        "totalTickets": { "type": "integer" },
+        "totalAmount": { "type": "integer" },
+        "paymentStatus": { "type": "string", "enum": ["PAY_AT_COUNTER", "PAID", "CANCELLED"] },
+        "bookingStatus": { "type": "string", "enum": ["CONFIRMED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "bookingId",
+        "customerId",
+        "customerName",
+        "mobile",
+        "showId",
+        "showTitle",
+        "showDate",
+        "showTime",
+        "premiumBedQty",
+        "normalChairQty",
+        "totalTickets",
+        "totalAmount",
+        "paymentStatus",
+        "bookingStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Authoritative individual ticket document verified by staff during QR scanning.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qrToken": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shareToken": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "mobile": { "type": "string", "minLength": 10, "maxLength": 15 },
+        "category": { "type": "string", "enum": ["PREMIUM_BED", "NORMAL_CHAIR"] },
+        "seatLabel": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "price": { "type": "integer" },
+        "showTitle": { "type": "string", "maxLength": 120 },
+        "showDate": { "type": "string", "maxLength": 20 },
+        "showTime": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["UNUSED", "USED", "CANCELLED", "EXPIRED"] },
+        "paymentStatus": { "type": "string", "enum": ["PAY_AT_COUNTER", "PAID", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "scannedAt": { "type": "string", "format": "date-time" },
+        "scannedByUid": { "type": "string", "maxLength": 128 },
+        "scannedByEmail": { "type": "string", "maxLength": 160 },
+        "cancelledAt": { "type": "string", "format": "date-time" },
+        "cancelledByEmail": { "type": "string", "maxLength": 160 }
+      },
+      "required": [
+        "ticketId",
+        "bookingId",
+        "qrToken",
+        "shareToken",
+        "customerName",
+        "mobile",
+        "category",
+        "seatLabel",
+        "price",
+        "showTitle",
+        "showDate",
+        "showTime",
+        "status",
+        "paymentStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TicketPass": {
+      "title": "TicketPass",
+      "description": "Public non-PII digital admission ticket fetched strictly by unguessable share token.",
+      "type": "object",
+      "properties": {
+        "shareToken": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookingId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "qrToken": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "holderName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["PREMIUM_BED", "NORMAL_CHAIR"] },
+        "seatLabel": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "price": { "type": "integer" },
+        "showTitle": { "type": "string", "maxLength": 120 },
+        "showDate": { "type": "string", "maxLength": 20 },
+        "showTime": { "type": "string", "maxLength": 20 },
+        "venue": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["UNUSED", "USED", "CANCELLED", "EXPIRED"] },
+        "paymentStatus": { "type": "string", "enum": ["PAY_AT_COUNTER", "PAID", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "scannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shareToken",
+        "ticketId",
+        "bookingId",
+        "qrToken",
+        "holderName",
+        "category",
+        "seatLabel",
+        "price",
+        "showTitle",
+        "showDate",
+        "showTime",
+        "venue",
+        "status",
+        "paymentStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QrTokenIndex": {
+      "title": "QrTokenIndex",
+      "description": "O(1) staff lookup index mapping unpredictable QR token to ticket ID without PII.",
+      "type": "object",
+      "properties": {
+        "qrToken": { "type": "string", "minLength": 32, "maxLength": 96 },
+        "ticketId": { "type": "string", "maxLength": 64 },
+        "bookingId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["UNUSED", "USED", "CANCELLED", "EXPIRED"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["qrToken", "ticketId", "bookingId", "status", "updatedAt"]
+    },
+    "ScanHistoryEvent": {
+      "title": "ScanHistoryEvent",
+      "description": "Immutable audit record for every accepted and rejected QR verification attempt.",
+      "type": "object",
+      "properties": {
+        "scanEventId": { "type": "string", "maxLength": 64 },
+        "ticketId": { "type": "string", "maxLength": 64 },
+        "bookingId": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "maxLength": 80 },
+        "result": { "type": "string", "enum": ["ACCEPTED", "REJECTED"] },
+        "reason": { "type": "string", "maxLength": 120 },
+        "staffUid": { "type": "string", "maxLength": 128 },
+        "staffEmail": { "type": "string", "maxLength": 160 },
+        "scannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "scanEventId",
+        "ticketId",
+        "bookingId",
+        "customerName",
+        "result",
+        "reason",
+        "staffUid",
+        "staffEmail",
+        "scannedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator and scanning staff registry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "role": { "type": "string", "enum": ["ADMIN", "STAFF"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "active", "updatedAt"]
+    },
+    "SyncQueueEvent": {
+      "title": "SyncQueueEvent",
+      "description": "Reliable outbox event for Google Sheets synchronization without secret QR tokens.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "maxLength": 64 },
+        "entityType": { "type": "string", "enum": ["BOOKING", "TICKET", "SCAN", "INVENTORY"] },
+        "entityId": { "type": "string", "maxLength": 64 },
+        "payload": { "type": "object" },
+        "status": { "type": "string", "enum": ["PENDING", "SYNCED", "FAILED"] },
+        "attempts": { "type": "integer" },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "entityType", "entityId", "payload", "status", "attempts", "createdAt", "updatedAt"]
+    },
+    "SyncMeta": {
+      "title": "SyncMeta",
+      "description": "Latest Google Sheets synchronization metadata.",
+      "type": "object",
+      "properties": {
+        "lastSyncedAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["CONNECTED", "DISCONNECTED", "ERROR"] },
+        "lastError": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/shows/{showId}": {
+      "schema": { "$ref": "#/entities/ShowConfig" },
+      "description": "Show metadata (title, date, time, venue)."
+    },
+    "/inventory/{inventoryId}": {
+      "schema": { "$ref": "#/entities/Inventory" },
+      "description": "Atomic seat capacity, booked counters, and ticket pricing."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Admin-only isolated customer contact details."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Customer bookings with quantity totals and status."
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/Ticket" },
+      "description": "Authoritative individual tickets with unpredictable QR tokens."
+    },
+    "/ticket_passes/{shareToken}": {
+      "schema": { "$ref": "#/entities/TicketPass" },
+      "description": "Non-PII digital admission passes looked up strictly by unguessable share token."
+    },
+    "/qr_tokens/{qrToken}": {
+      "schema": { "$ref": "#/entities/QrTokenIndex" },
+      "description": "O(1) staff lookup index mapping QR token to ticket ID."
+    },
+    "/scan_history/{scanEventId}": {
+      "schema": { "$ref": "#/entities/ScanHistoryEvent" },
+      "description": "Immutable log of every QR scan attempt."
+    },
+    "/admin_users/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Role registry for authorized admins and scanning staff."
+    },
+    "/sync_queue/{eventId}": {
+      "schema": { "$ref": "#/entities/SyncQueueEvent" },
+      "description": "Pending and synced Google Sheets outbox records (no QR secrets)."
+    },
+    "/sync_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/SyncMeta" },
+      "description": "Latest Google Sheets sync status metadata."
+    }
+  }
+}
