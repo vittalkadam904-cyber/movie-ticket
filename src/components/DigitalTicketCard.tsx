@@ -9,7 +9,12 @@ import {
   formatShowTime,
   formatTimestamp,
 } from '../lib/cinemaRules';
-import { NormalChairIcon, PremiumBedIcon } from './SeatingIcons';
+import {
+  CoupleSofaIcon,
+  NormalChairIcon,
+  PremiumBedIcon,
+  ReclinerIcon,
+} from './SeatingIcons';
 import { ScanStatusBadge } from './ScanStatusBadge';
 
 interface DigitalTicketCardProps {
@@ -209,6 +214,10 @@ export function DigitalTicketCard({ pass, compact = false }: DigitalTicketCardPr
             <div className="flex items-center gap-2.5 text-[#8C6F47]">
               {pass.category === 'PREMIUM_BED' ? (
                 <PremiumBedIcon className="w-5 h-5" />
+              ) : pass.category === 'COUPLE_SOFA' ? (
+                <CoupleSofaIcon className="w-5 h-5" />
+              ) : pass.category === 'RECLINER' ? (
+                <ReclinerIcon className="w-5 h-5" />
               ) : (
                 <NormalChairIcon className="w-5 h-5" />
               )}
@@ -226,7 +235,10 @@ export function DigitalTicketCard({ pass, compact = false }: DigitalTicketCardPr
           <h2 className="font-display text-3xl sm:text-4xl font-medium tracking-tight text-[#141311] leading-tight mb-1.5">
             {pass.showTitle}
           </h2>
-          <p className="text-sm text-[#63605A] mb-7">{pass.venue}</p>
+          <p className="text-sm text-[#63605A] mb-7">
+            {pass.screenLabel || pass.venue}
+            {pass.timeSlotLabel ? ` · ${pass.timeSlotLabel}` : ''}
+          </p>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-5 border-t border-[#DFD9CE] pt-6">
             <div>

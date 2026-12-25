@@ -2,21 +2,30 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   Download,
   ExternalLink,
+  Film,
   LogOut,
+  Pencil,
+  Plus,
   RefreshCw,
   ScanLine,
   Search,
+  Trash2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type {
-  AdminRole,
-  BookingRecord,
-  GoogleSheetsStatus,
-  Inventory,
-  ScanHistoryRecord,
-  ShowConfig,
-  SyncQueueRecord,
-  TicketRecord,
+import {
+  DEFAULT_MOVIES,
+  MAX_THEATER_CAPACITY,
+  SCREEN_TYPES,
+  type AdminRole,
+  type BookingRecord,
+  type GoogleSheetsStatus,
+  type Inventory,
+  type MovieRecord,
+  type ScanHistoryRecord,
+  type ScreenTypeId,
+  type ShowConfig,
+  type SyncQueueRecord,
+  type TicketRecord,
 } from '../types/cinema';
 import {
   buildCsvDocument,
@@ -27,10 +36,13 @@ import {
 } from '../lib/cinemaRules';
 import {
   cancelTicket,
+  deleteMovieRecord,
   ensureDefaultConfigIfAdmin,
+  ensureDefaultMoviesIfAdmin,
   fetchAdminDashboardData,
   fetchGoogleSheetsStatus,
   saveInventorySettings,
+  saveMovieRecord,
   saveShowSettings,
   syncPendingRecordsToSheets,
   updateBookingPaymentStatus,
@@ -47,12 +59,33 @@ interface AdminPageProps {
   authReady: boolean;
   show: ShowConfig;
   inventory: Inventory;
+  movies: MovieRecord[];
   initialAuthError?: AuthErrorInfo | null;
   onClearInitialAuthError?: () => void;
   onNavigate: (path: string) => void;
 }
 
-type AdminTab = 'bookings' | 'tickets' | 'inventory' | 'scans' | 'settings';
+type AdminTab = 'bookings' | 'tickets' | 'movies' | 'inventory' | 'scans' | 'settings';
+
+const EMPTY_MOVIE_FORM: MovieRecord = {
+  movieId: '',
+  title: '',
+  tagline: '',
+  genre: 'Drama',
+  durationMins: 120,
+  language: 'English / Hindi Sub',
+  rating: 'UA',
+  posterUrl: DEFAULT_MOVIES[0].posterUrl,
+  active: true,
+  featured: false,
+  supportedScreens: ['STANDARD', 'LASER_4K', 'DOLBY_ATMOS', 'OPEN_AIR'],
+};
+
+const POSTER_PRESETS = [
+  { label: 'Midnight Express', url: DEFAULT_MOVIES[0].posterUrl },
+  { label: 'Horizon Drift', url: DEFAULT_MOVIES[1].posterUrl },
+  { label: 'Paper Lanterns', url: DEFAULT_MOVIES[2].posterUrl },
+];
 
 export function AdminPage({
   user,
@@ -60,6 +93,7 @@ export function AdminPage({
   authReady,
   show,
   inventory,
+  movies,
   initialAuthError = null,
   onClearInitialAuthError,
   onNavigate,
@@ -84,11 +118,19 @@ export function AdminPage({
 
   // Cancel confirmation modal state (no window.confirm)
   const [cancelTarget, setCancelTarget] = useState<TicketRecord | null>(null);
+  const [deleteMovieTarget, setDeleteMovieTarget] = useState<MovieRecord | null>(null);
+  const [movieForm, setMovieForm] = useState<MovieRecord>(EMPTY_MOVIE_FORM);
+  const [editingMovieId, setEditingMovieId] = useState<string | null>(null);
+  const [savingMovie, setSavingMovie] = useState(false);
 
-  // Inventory form state
+  // Inventory form state (4 seating tiers, hard limit 60 total)
   const [invForm, setInvForm] = useState({
     premiumBedsTotal: inventory.premiumBedsTotal,
     premiumBedPrice: inventory.premiumBedPrice,
+    coupleSofasTotal: inventory.coupleSofasTotal ?? 10,
+    coupleSofaPrice: inventory.coupleSofaPrice ?? 70,
+    reclinersTotal: inventory.reclinersTotal ?? 12,
+    reclinerPrice: inventory.reclinerPrice ?? 60,
     normalChairsTotal: inventory.normalChairsTotal,
     normalChairPrice: inventory.normalChairPrice,
   });
@@ -106,6 +148,10 @@ export function AdminPage({
     setInvForm({
       premiumBedsTotal: inventory.premiumBedsTotal,
       premiumBedPrice: inventory.premiumBedPrice,
+      coupleSofasTotal: inventory.coupleSofasTotal ?? 10,
+      coupleSofaPrice: inventory.coupleSofaPrice ?? 70,
+      reclinersTotal: inventory.reclinersTotal ?? 12,
+      reclinerPrice: inventory.reclinerPrice ?? 60,
       normalChairsTotal: inventory.normalChairsTotal,
       normalChairPrice: inventory.normalChairPrice,
     });
@@ -160,16 +206,23 @@ export function AdminPage({
     const usedCount = tickets.filter((t) => t.status === 'USED').length;
     const unusedCount = tickets.filter((t) => t.status === 'UNUSED').length;
     const revenue = activeTickets.reduce((sum, t) => sum + (t.price || 0), 0);
-    const { premiumBedsAvailable, normalChairsAvailable } = getAvailableCounts(inventory);
+    const counts = getAvailableCounts(inventory);
+    const activeMoviesCount = movies.filter((m) => m.active).length;
     return {
       sold: activeTickets.length,
       used: usedCount,
       unused: unusedCount,
       revenue,
-      premiumBedsAvailable,
-      normalChairsAvailable,
+      activeMoviesCount,
+      ...counts,
     };
-  }, [tickets, inventory]);
+  }, [tickets, inventory, movies]);
+
+  const plannedTotalSeats =
+    Math.max(0, Math.floor(Number(invForm.premiumBedsTotal) || 0)) +
+    Math.max(0, Math.floor(Number(invForm.coupleSofasTotal) || 0)) +
+    Math.max(0, Math.floor(Number(invForm.reclinersTotal) || 0)) +
+    Math.max(0, Math.floor(Number(invForm.normalChairsTotal) || 0));
 
   const filteredBookings = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -238,14 +291,98 @@ export function AdminPage({
   const handleSaveInventory = async (e: FormEvent) => {
     e.preventDefault();
     setNotice(null);
+    if (plannedTotalSeats > MAX_THEATER_CAPACITY) {
+      setNotice({
+        type: 'err',
+        text: `Total auditorium seats (${plannedTotalSeats}) exceed the ${MAX_THEATER_CAPACITY}-member theater limit.`,
+      });
+      return;
+    }
     try {
       await saveInventorySettings(invForm);
-      setNotice({ type: 'ok', text: 'Inventory capacities and ticket prices updated.' });
+      setNotice({ type: 'ok', text: `Auditorium layout (${plannedTotalSeats} / ${MAX_THEATER_CAPACITY} seats) and prices updated.` });
       await loadAll();
     } catch (err) {
       setNotice({
         type: 'err',
         text: err instanceof Error ? err.message : 'Failed to update inventory.',
+      });
+    }
+  };
+
+  const handleSaveMovie = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!movieForm.title.trim()) {
+      setNotice({ type: 'err', text: 'Movie title is required.' });
+      return;
+    }
+    if (movieForm.supportedScreens.length === 0) {
+      setNotice({ type: 'err', text: 'Select at least one screen format for this movie.' });
+      return;
+    }
+    setSavingMovie(true);
+    setNotice(null);
+    try {
+      await saveMovieRecord({
+        ...movieForm,
+        movieId: editingMovieId || movieForm.movieId || movieForm.title,
+      });
+      setNotice({
+        type: 'ok',
+        text: editingMovieId
+          ? `Updated "${movieForm.title.trim()}".`
+          : `Added "${movieForm.title.trim()}" to live movies.`,
+      });
+      setMovieForm(EMPTY_MOVIE_FORM);
+      setEditingMovieId(null);
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save movie.',
+      });
+    } finally {
+      setSavingMovie(false);
+    }
+  };
+
+  const handleToggleMovieScreen = (screenId: ScreenTypeId) => {
+    setMovieForm((prev) => {
+      const has = prev.supportedScreens.includes(screenId);
+      const next = has
+        ? prev.supportedScreens.filter((s) => s !== screenId)
+        : [...prev.supportedScreens, screenId];
+      return { ...prev, supportedScreens: next };
+    });
+  };
+
+  const handleConfirmDeleteMovie = async () => {
+    if (!deleteMovieTarget) return;
+    try {
+      await deleteMovieRecord(deleteMovieTarget.movieId);
+      setNotice({ type: 'ok', text: `Removed "${deleteMovieTarget.title}" from catalog.` });
+      if (editingMovieId === deleteMovieTarget.movieId) {
+        setEditingMovieId(null);
+        setMovieForm(EMPTY_MOVIE_FORM);
+      }
+      setDeleteMovieTarget(null);
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to delete movie.',
+      });
+      setDeleteMovieTarget(null);
+    }
+  };
+
+  const handleLoadDefaultMovies = async () => {
+    setNotice(null);
+    try {
+      await ensureDefaultMoviesIfAdmin();
+      setNotice({ type: 'ok', text: 'Default curated films loaded into the catalog.' });
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to seed default movies.',
       });
     }
   };
@@ -421,20 +558,20 @@ export function AdminPage({
         </div>
         <div>
           <p className="text-[11px] uppercase tracking-[0.1em] text-[#63605A] mb-1.5">
-            Premium Beds Left
+            Auditorium Cap
           </p>
           <p className="font-display text-3xl font-medium text-[#141311]">
-            {stats.premiumBedsAvailable}
-            <span className="text-lg text-[#63605A]">/{inventory.premiumBedsTotal}</span>
+            {stats.totalCapacity}
+            <span className="text-lg text-[#63605A]">/{MAX_THEATER_CAPACITY}</span>
           </p>
         </div>
         <div>
           <p className="text-[11px] uppercase tracking-[0.1em] text-[#63605A] mb-1.5">
-            Normal Chairs Left
+            Movies Running
           </p>
           <p className="font-display text-3xl font-medium text-[#141311]">
-            {stats.normalChairsAvailable}
-            <span className="text-lg text-[#63605A]">/{inventory.normalChairsTotal}</span>
+            {stats.activeMoviesCount}
+            <span className="text-lg text-[#63605A]">/{movies.length}</span>
           </p>
         </div>
         <div>
@@ -533,7 +670,8 @@ export function AdminPage({
             [
               { id: 'bookings', label: 'Bookings' },
               { id: 'tickets', label: 'Tickets' },
-              { id: 'inventory', label: 'Inventory' },
+              { id: 'movies', label: 'Movies' },
+              { id: 'inventory', label: 'Seats (60 max)' },
               { id: 'scans', label: 'Scan History' },
               { id: 'settings', label: 'Show Settings' },
             ] as { id: AdminTab; label: string }[]
@@ -580,9 +718,14 @@ export function AdminPage({
                     'Booking ID',
                     'Customer Name',
                     'Mobile',
+                    'Movie',
+                    'Screen',
                     'Show Date',
-                    'Show Time',
+                    'Time Slot',
+                    'Seats',
                     'Beds',
+                    'Sofas',
+                    'Recliners',
                     'Chairs',
                     'Total Tickets',
                     'Amount',
@@ -593,9 +736,14 @@ export function AdminPage({
                     b.bookingId,
                     b.customerName,
                     b.mobile,
+                    b.showTitle,
+                    b.screenLabel || 'Standard',
                     b.showDate,
-                    b.showTime,
+                    b.timeSlotLabel || b.showTime,
+                    (b.seatCodes || []).join(' '),
                     b.premiumBedQty,
+                    b.coupleSofaQty ?? 0,
+                    b.reclinerQty ?? 0,
                     b.normalChairQty,
                     b.totalTickets,
                     b.totalAmount,
@@ -616,8 +764,8 @@ export function AdminPage({
                 <tr>
                   <th className="py-3 px-4 font-medium">Booking ID</th>
                   <th className="py-3 px-4 font-medium">Customer</th>
-                  <th className="py-3 px-4 font-medium">Mobile</th>
-                  <th className="py-3 px-4 font-medium">Places</th>
+                  <th className="py-3 px-4 font-medium">Show &amp; Screen</th>
+                  <th className="py-3 px-4 font-medium">Seats</th>
                   <th className="py-3 px-4 font-medium text-right">Amount</th>
                   <th className="py-3 px-4 font-medium">Payment</th>
                 </tr>
@@ -630,35 +778,56 @@ export function AdminPage({
                     </td>
                   </tr>
                 ) : (
-                  filteredBookings.map((b) => (
-                    <tr key={b.bookingId}>
-                      <td className="py-3 px-4 font-mono text-[#141311]">{b.bookingId}</td>
-                      <td className="py-3 px-4 text-[#141311] font-medium">{b.customerName}</td>
-                      <td className="py-3 px-4 font-mono text-[#63605A]">{b.mobile}</td>
-                      <td className="py-3 px-4 text-[#63605A]">
-                        {b.premiumBedQty > 0 ? `${b.premiumBedQty} Bed ` : ''}
-                        {b.normalChairQty > 0 ? `${b.normalChairQty} Chair` : ''}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-right text-[#141311]">
-                        {formatRupees(b.totalAmount)}
-                      </td>
-                      <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const next = b.paymentStatus === 'PAID' ? 'PAY_AT_COUNTER' : 'PAID';
-                            await updateBookingPaymentStatus(b, next);
-                            await loadAll();
-                          }}
-                          className={`text-xs underline underline-offset-4 cursor-pointer ${
-                            b.paymentStatus === 'PAID' ? 'text-[#2E5E43]' : 'text-[#8C6F47]'
-                          }`}
-                        >
-                          {b.paymentStatus === 'PAID' ? 'Paid' : 'Mark Paid'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                  filteredBookings.map((b) => {
+                    const tierParts = [
+                      b.premiumBedQty > 0 ? `${b.premiumBedQty} Bed` : '',
+                      (b.coupleSofaQty ?? 0) > 0 ? `${b.coupleSofaQty} Sofa` : '',
+                      (b.reclinerQty ?? 0) > 0 ? `${b.reclinerQty} Recliner` : '',
+                      b.normalChairQty > 0 ? `${b.normalChairQty} Chair` : '',
+                    ].filter(Boolean);
+                    return (
+                      <tr key={b.bookingId}>
+                        <td className="py-3 px-4 font-mono text-[#141311] whitespace-nowrap">{b.bookingId}</td>
+                        <td className="py-3 px-4">
+                          <span className="font-medium text-[#141311] block">{b.customerName}</span>
+                          <span className="font-mono text-[#63605A]">{b.mobile}</span>
+                        </td>
+                        <td className="py-3 px-4 text-[#63605A]">
+                          <span className="text-[#141311] font-medium block">{b.showTitle}</span>
+                          <span>
+                            {b.screenLabel ? `${b.screenLabel} · ` : ''}
+                            {b.timeSlotLabel || b.showTime} · {b.showDate}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-[#63605A]">
+                          {b.seatCodes && b.seatCodes.length > 0 && (
+                            <span className="font-mono text-[#141311] block">
+                              {b.seatCodes.join(', ')}
+                            </span>
+                          )}
+                          <span>{tierParts.join(' · ') || `${b.totalTickets} seats`}</span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-right text-[#141311] whitespace-nowrap">
+                          {formatRupees(b.totalAmount)}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const next = b.paymentStatus === 'PAID' ? 'PAY_AT_COUNTER' : 'PAID';
+                              await updateBookingPaymentStatus(b, next);
+                              await loadAll();
+                            }}
+                            className={`text-xs underline underline-offset-4 cursor-pointer ${
+                              b.paymentStatus === 'PAID' ? 'text-[#2E5E43]' : 'text-[#8C6F47]'
+                            }`}
+                          >
+                            {b.paymentStatus === 'PAID' ? 'Paid' : 'Mark Paid'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -780,25 +949,342 @@ export function AdminPage({
         </div>
       )}
 
-      {/* TAB 3: INVENTORY MANAGEMENT */}
+      {/* TAB 3: LIVE MOVIES CATALOG */}
+      {tab === 'movies' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className="lg:col-span-7 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+              <div>
+                <h2 className="font-display text-2xl font-medium text-[#141311]">
+                  Now Showing Catalog
+                </h2>
+                <p className="text-xs text-[#63605A]">
+                  Control which films appear on the Home page and Booking screen selector.
+                </p>
+              </div>
+              {role === 'ADMIN' && (
+                <button
+                  type="button"
+                  onClick={() => void handleLoadDefaultMovies()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 border border-[#D4CEC2] bg-[#FCFBF8] text-[11px] uppercase tracking-[0.08em] text-[#141311] hover:border-[#8C6F47] cursor-pointer"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  Load Defaults
+                </button>
+              )}
+            </div>
+
+            {movies.length === 0 ? (
+              <div className="border border-[#DFD9CE] bg-[#FCFBF8] p-8 text-center text-sm text-[#63605A]">
+                No movies configured yet. Add a film on the right or load defaults.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {movies.map((m) => (
+                  <div
+                    key={m.movieId}
+                    className="flex gap-4 border border-[#DFD9CE] bg-[#FCFBF8] p-4 items-start"
+                  >
+                    <img
+                      src={m.posterUrl || DEFAULT_MOVIES[0].posterUrl}
+                      alt={m.title}
+                      className="w-16 h-22 object-cover border border-[#DFD9CE] shrink-0 bg-[#EFECE5]"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1">
+                        <h3 className="font-display text-xl font-medium text-[#141311] truncate">
+                          {m.title}
+                        </h3>
+                        <span
+                          className={`text-[10px] uppercase tracking-[0.12em] font-medium ${
+                            m.active ? 'text-[#2E5E43]' : 'text-[#8C3535]'
+                          }`}
+                        >
+                          {m.active ? 'Live' : 'Hidden'}
+                        </span>
+                        {m.featured && (
+                          <span className="text-[10px] uppercase tracking-[0.12em] text-[#8C6F47]">
+                            · Featured
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#63605A] mb-2">
+                        {m.genre} · {m.durationMins} mins · {m.language} · {m.rating}
+                      </p>
+                      <p className="text-[11px] text-[#63605A] mb-3">
+                        Screens:{' '}
+                        <span className="text-[#141311]">
+                          {m.supportedScreens
+                            .map((sid) => SCREEN_TYPES.find((s) => s.id === sid)?.shortName || sid)
+                            .join(', ')}
+                        </span>
+                      </p>
+                      {role === 'ADMIN' && (
+                        <div className="flex flex-wrap items-center gap-4 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMovieId(m.movieId);
+                              setMovieForm({ ...m });
+                            }}
+                            className="inline-flex items-center gap-1 text-[#141311] underline underline-offset-4 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteMovieTarget(m)}
+                            className="inline-flex items-center gap-1 text-[#8C3535] underline underline-offset-4 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Remove
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <form
+            onSubmit={handleSaveMovie}
+            className="lg:col-span-5 border border-[#DFD9CE] bg-[#FCFBF8] p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-[#DFD9CE] pb-3">
+              <h3 className="font-display text-2xl font-medium text-[#141311] flex items-center gap-2">
+                <Plus className="w-4 h-4 text-[#8C6F47]" />
+                {editingMovieId ? 'Edit Movie' : 'Add Movie'}
+              </h3>
+              {editingMovieId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMovieId(null);
+                    setMovieForm(EMPTY_MOVIE_FORM);
+                  }}
+                  className="text-xs text-[#63605A] hover:text-[#141311] underline underline-offset-4 cursor-pointer"
+                >
+                  Cancel edit
+                </button>
+              )}
+            </div>
+
+            <div>
+              <label htmlFor="mov-title" className="block text-xs font-medium text-[#141311] mb-1.5">
+                Title
+              </label>
+              <input
+                id="mov-title"
+                type="text"
+                required
+                maxLength={100}
+                value={movieForm.title}
+                onChange={(e) => setMovieForm((p) => ({ ...p, title: e.target.value }))}
+                placeholder="e.g. Monsoon Signals"
+                className="w-full px-3.5 py-2 bg-white border border-[#D4CEC2] text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="mov-tagline" className="block text-xs font-medium text-[#141311] mb-1.5">
+                Short Synopsis
+              </label>
+              <textarea
+                id="mov-tagline"
+                rows={2}
+                maxLength={220}
+                value={movieForm.tagline}
+                onChange={(e) => setMovieForm((p) => ({ ...p, tagline: e.target.value }))}
+                placeholder="One sentence describing the film."
+                className="w-full px-3.5 py-2 bg-white border border-[#D4CEC2] text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="mov-genre" className="block text-xs font-medium text-[#141311] mb-1.5">
+                  Genre
+                </label>
+                <input
+                  id="mov-genre"
+                  type="text"
+                  maxLength={80}
+                  value={movieForm.genre}
+                  onChange={(e) => setMovieForm((p) => ({ ...p, genre: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-[#D4CEC2] text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="mov-duration" className="block text-xs font-medium text-[#141311] mb-1.5">
+                  Duration (mins)
+                </label>
+                <input
+                  id="mov-duration"
+                  type="number"
+                  min={30}
+                  max={300}
+                  value={movieForm.durationMins}
+                  onChange={(e) =>
+                    setMovieForm((p) => ({ ...p, durationMins: Number(e.target.value) }))
+                  }
+                  className="w-full px-3 py-2 bg-white border border-[#D4CEC2] text-xs font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="mov-lang" className="block text-xs font-medium text-[#141311] mb-1.5">
+                  Language
+                </label>
+                <input
+                  id="mov-lang"
+                  type="text"
+                  maxLength={60}
+                  value={movieForm.language}
+                  onChange={(e) => setMovieForm((p) => ({ ...p, language: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-[#D4CEC2] text-xs"
+                />
+              </div>
+              <div>
+                <label htmlFor="mov-rating" className="block text-xs font-medium text-[#141311] mb-1.5">
+                  Certification
+                </label>
+                <input
+                  id="mov-rating"
+                  type="text"
+                  maxLength={16}
+                  value={movieForm.rating}
+                  onChange={(e) => setMovieForm((p) => ({ ...p, rating: e.target.value }))}
+                  className="w-full px-3 py-2 bg-white border border-[#D4CEC2] text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="mov-poster" className="block text-xs font-medium text-[#141311] mb-1.5">
+                Poster Artwork
+              </label>
+              <div className="flex flex-wrap gap-2 mb-2">
+                {POSTER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setMovieForm((p) => ({ ...p, posterUrl: preset.url }))}
+                    className={`px-2.5 py-1 text-[11px] border cursor-pointer ${
+                      movieForm.posterUrl === preset.url
+                        ? 'border-[#141311] bg-[#141311] text-[#F7F5F0]'
+                        : 'border-[#D4CEC2] bg-white text-[#63605A]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                id="mov-poster"
+                type="text"
+                maxLength={400}
+                value={movieForm.posterUrl}
+                onChange={(e) => setMovieForm((p) => ({ ...p, posterUrl: e.target.value }))}
+                className="w-full px-3 py-2 bg-white border border-[#D4CEC2] text-xs font-mono"
+              />
+            </div>
+
+            <div>
+              <p className="text-xs font-medium text-[#141311] mb-2">Available Screens</p>
+              <div className="grid grid-cols-2 gap-2">
+                {SCREEN_TYPES.map((scr) => {
+                  const checked = movieForm.supportedScreens.includes(scr.id);
+                  return (
+                    <label
+                      key={scr.id}
+                      className={`flex items-center gap-2 px-3 py-2 border text-xs cursor-pointer ${
+                        checked
+                          ? 'border-[#8C6F47] bg-[#F5F1E8] text-[#141311]'
+                          : 'border-[#D4CEC2] bg-white text-[#63605A]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleMovieScreen(scr.id)}
+                        className="accent-[#141311]"
+                      />
+                      <span>{scr.shortName}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-6 pt-1 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer text-[#141311]">
+                <input
+                  type="checkbox"
+                  checked={movieForm.active}
+                  onChange={(e) => setMovieForm((p) => ({ ...p, active: e.target.checked }))}
+                  className="accent-[#141311]"
+                />
+                Active (Now Showing)
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer text-[#141311]">
+                <input
+                  type="checkbox"
+                  checked={movieForm.featured}
+                  onChange={(e) => setMovieForm((p) => ({ ...p, featured: e.target.checked }))}
+                  className="accent-[#141311]"
+                />
+                Featured Film
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              disabled={role !== 'ADMIN' || savingMovie}
+              className="w-full px-6 py-3 bg-[#141311] text-[#F7F5F0] text-xs font-medium uppercase tracking-[0.1em] hover:bg-[#2B2925] disabled:opacity-45 cursor-pointer"
+            >
+              {savingMovie
+                ? 'Saving...'
+                : editingMovieId
+                ? 'Update Movie'
+                : 'Add to Now Showing'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* TAB 4: INVENTORY MANAGEMENT (4 SECTIONS, 60-SEAT LIMIT) */}
       {tab === 'inventory' && (
         <form
           onSubmit={handleSaveInventory}
-          className="max-w-xl border border-[#DFD9CE] bg-[#FCFBF8] p-7 space-y-6"
+          className="max-w-2xl border border-[#DFD9CE] bg-[#FCFBF8] p-7 space-y-6"
         >
-          <p className="text-xs text-[#63605A] leading-relaxed">
-            Configure capacities and pricing for the active screening. Capacities cannot be lowered below already booked quantities.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#DFD9CE] pb-4">
+            <p className="text-xs text-[#63605A] leading-relaxed max-w-md">
+              Configure seating capacities and base prices for every screen. Screen surcharges (+₹0 Standard, +₹10 4K Laser, +₹20 Dolby Atmos, +₹15 Rooftop) are added automatically.
+            </p>
+            <div
+              className={`px-3.5 py-2 border text-xs font-mono tabular-nums ${
+                plannedTotalSeats > MAX_THEATER_CAPACITY
+                  ? 'border-[#DFC0C0] bg-[#F6EEEE] text-[#8C3535]'
+                  : 'border-[#D4CEC2] bg-white text-[#141311]'
+              }`}
+            >
+              Total Seats: <strong>{plannedTotalSeats}</strong> / {MAX_THEATER_CAPACITY}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <div>
               <label htmlFor="bed-total" className="block text-xs font-medium text-[#141311] mb-2">
-                Premium Bed Capacity (Booked: {inventory.premiumBedsBooked})
+                Premium Bed Capacity (B1–B{invForm.premiumBedsTotal || 0})
               </label>
               <input
                 id="bed-total"
                 type="number"
                 min={inventory.premiumBedsBooked}
-                max={200}
+                max={MAX_THEATER_CAPACITY}
                 value={invForm.premiumBedsTotal}
                 onChange={(e) =>
                   setInvForm((p) => ({ ...p, premiumBedsTotal: Number(e.target.value) }))
@@ -808,7 +1294,7 @@ export function AdminPage({
             </div>
             <div>
               <label htmlFor="bed-price" className="block text-xs font-medium text-[#141311] mb-2">
-                Premium Bed Price (₹)
+                Premium Bed Base Price (₹)
               </label>
               <input
                 id="bed-price"
@@ -822,15 +1308,82 @@ export function AdminPage({
                 className="w-full px-4 py-2.5 bg-white border border-[#D4CEC2] text-sm font-mono tabular-nums"
               />
             </div>
+
+            <div>
+              <label htmlFor="sofa-total" className="block text-xs font-medium text-[#141311] mb-2">
+                Couple Sofa Capacity (S1–S{invForm.coupleSofasTotal || 0})
+              </label>
+              <input
+                id="sofa-total"
+                type="number"
+                min={inventory.coupleSofasBooked ?? 0}
+                max={MAX_THEATER_CAPACITY}
+                value={invForm.coupleSofasTotal}
+                onChange={(e) =>
+                  setInvForm((p) => ({ ...p, coupleSofasTotal: Number(e.target.value) }))
+                }
+                className="w-full px-4 py-2.5 bg-white border border-[#D4CEC2] text-sm font-mono tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="sofa-price" className="block text-xs font-medium text-[#141311] mb-2">
+                Couple Sofa Base Price (₹)
+              </label>
+              <input
+                id="sofa-price"
+                type="number"
+                min={1}
+                max={10000}
+                value={invForm.coupleSofaPrice}
+                onChange={(e) =>
+                  setInvForm((p) => ({ ...p, coupleSofaPrice: Number(e.target.value) }))
+                }
+                className="w-full px-4 py-2.5 bg-white border border-[#D4CEC2] text-sm font-mono tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="rec-total" className="block text-xs font-medium text-[#141311] mb-2">
+                Recliner Capacity (R1–R{invForm.reclinersTotal || 0})
+              </label>
+              <input
+                id="rec-total"
+                type="number"
+                min={inventory.reclinersBooked ?? 0}
+                max={MAX_THEATER_CAPACITY}
+                value={invForm.reclinersTotal}
+                onChange={(e) =>
+                  setInvForm((p) => ({ ...p, reclinersTotal: Number(e.target.value) }))
+                }
+                className="w-full px-4 py-2.5 bg-white border border-[#D4CEC2] text-sm font-mono tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="rec-price" className="block text-xs font-medium text-[#141311] mb-2">
+                Recliner Base Price (₹)
+              </label>
+              <input
+                id="rec-price"
+                type="number"
+                min={1}
+                max={10000}
+                value={invForm.reclinerPrice}
+                onChange={(e) =>
+                  setInvForm((p) => ({ ...p, reclinerPrice: Number(e.target.value) }))
+                }
+                className="w-full px-4 py-2.5 bg-white border border-[#D4CEC2] text-sm font-mono tabular-nums"
+              />
+            </div>
+
             <div>
               <label htmlFor="chair-total" className="block text-xs font-medium text-[#141311] mb-2">
-                Normal Chair Capacity (Booked: {inventory.normalChairsBooked})
+                Normal Chair Capacity (C1–C{invForm.normalChairsTotal || 0})
               </label>
               <input
                 id="chair-total"
                 type="number"
                 min={inventory.normalChairsBooked}
-                max={200}
+                max={MAX_THEATER_CAPACITY}
                 value={invForm.normalChairsTotal}
                 onChange={(e) =>
                   setInvForm((p) => ({ ...p, normalChairsTotal: Number(e.target.value) }))
@@ -840,7 +1393,7 @@ export function AdminPage({
             </div>
             <div>
               <label htmlFor="chair-price" className="block text-xs font-medium text-[#141311] mb-2">
-                Normal Chair Price (₹)
+                Normal Chair Base Price (₹)
               </label>
               <input
                 id="chair-price"
@@ -855,12 +1408,19 @@ export function AdminPage({
               />
             </div>
           </div>
+
+          {plannedTotalSeats > MAX_THEATER_CAPACITY && (
+            <p className="text-xs text-[#8C3535]">
+              Reduce one or more sections so the total does not exceed {MAX_THEATER_CAPACITY} members per theater.
+            </p>
+          )}
+
           <button
             type="submit"
-            disabled={role !== 'ADMIN'}
+            disabled={role !== 'ADMIN' || plannedTotalSeats > MAX_THEATER_CAPACITY}
             className="px-6 py-3 bg-[#141311] text-[#F7F5F0] text-xs font-medium uppercase tracking-[0.1em] hover:bg-[#2B2925] disabled:opacity-45 cursor-pointer"
           >
-            Save Inventory Settings
+            Save Auditorium Layout &amp; Prices
           </button>
         </form>
       )}
@@ -1035,6 +1595,40 @@ export function AdminPage({
                 className="px-4 py-2.5 bg-[#8C3535] text-white text-xs font-medium cursor-pointer"
               >
                 Cancel Ticket
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Movie Confirmation Dialog */}
+      {deleteMovieTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#141311]/40 flex items-center justify-center p-5"
+        >
+          <div className="max-w-md w-full bg-[#FCFBF8] border border-[#DFD9CE] p-7">
+            <h3 className="font-display text-2xl font-medium text-[#141311] mb-2">
+              Remove &ldquo;{deleteMovieTarget.title}&rdquo;?
+            </h3>
+            <p className="text-sm text-[#63605A] leading-relaxed mb-6">
+              This removes the movie from the live Now Showing catalog. Existing bookings and tickets remain valid.
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setDeleteMovieTarget(null)}
+                className="px-4 py-2.5 border border-[#D4CEC2] text-xs font-medium text-[#141311] cursor-pointer"
+              >
+                Keep Movie
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteMovie()}
+                className="px-4 py-2.5 bg-[#8C3535] text-white text-xs font-medium cursor-pointer"
+              >
+                Remove Movie
               </button>
             </div>
           </div>

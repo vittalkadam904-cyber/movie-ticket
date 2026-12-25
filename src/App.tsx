@@ -4,13 +4,16 @@ import { auth, completeGoogleRedirectSignIn, testFirestoreConnection } from './l
 import type { AuthErrorInfo } from './lib/authErrors';
 import {
   getUserRole,
+  subscribeMovies,
   subscribeShowAndInventory,
 } from './lib/cinemaService';
 import {
   DEFAULT_INVENTORY,
+  DEFAULT_MOVIES,
   DEFAULT_SHOW,
   type AdminRole,
   type Inventory,
+  type MovieRecord,
   type ShowConfig,
   type TicketPass,
 } from './types/cinema';
@@ -22,9 +25,11 @@ import { TicketPage } from './pages/TicketPage';
 import { ScannerPage } from './pages/ScannerPage';
 import { AdminPage } from './pages/AdminPage';
 
-function parseRoute(pathname: string): { route: AppRoute; shareToken?: string } {
-  const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/book') return { route: 'book' };
+function parseRoute(fullUrl: string): { route: AppRoute; shareToken?: string; movieId?: string | null } {
+  const [rawPath, rawSearch = ''] = fullUrl.split('?');
+  const clean = rawPath.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(rawSearch);
+  if (clean === '/book') return { route: 'book', movieId: params.get('movie') };
   if (clean === '/scanner') return { route: 'scanner' };
   if (clean === '/admin') return { route: 'admin' };
   if (clean.startsWith('/ticket/')) {
@@ -35,10 +40,12 @@ function parseRoute(pathname: string): { route: AppRoute; shareToken?: string } 
 }
 
 function CinemaApp() {
-  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [pathname, setPathname] = useState<string>(
+    () => `${window.location.pathname}${window.location.search}`,
+  );
   const [show, setShow] = useState<ShowConfig>(DEFAULT_SHOW);
   const [inventory, setInventory] = useState<Inventory>(DEFAULT_INVENTORY);
-  const [inventoryInitialized, setInventoryInitialized] = useState(false);
+  const [movies, setMovies] = useState<MovieRecord[]>(DEFAULT_MOVIES);
 
   const [user, setUser] = useState<User | null>(null);
   const [role, setRole] = useState<AdminRole | null>(null);
@@ -52,7 +59,8 @@ function CinemaApp() {
   } | null>(null);
 
   const navigate = (path: string) => {
-    if (path !== window.location.pathname) {
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (path !== current) {
       window.history.pushState({}, '', path);
     }
     setPathname(path);
@@ -60,7 +68,8 @@ function CinemaApp() {
   };
 
   useEffect(() => {
-    const onPopState = () => setPathname(window.location.pathname);
+    const onPopState = () =>
+      setPathname(`${window.location.pathname}${window.location.search}`);
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -73,10 +82,13 @@ function CinemaApp() {
       if (error) setRedirectAuthError(error);
     });
 
-    const unsubData = subscribeShowAndInventory(({ show: s, inventory: i, initialized }) => {
+    const unsubData = subscribeShowAndInventory(({ show: s, inventory: i }) => {
       setShow(s);
       setInventory(i);
-      setInventoryInitialized(initialized);
+    });
+
+    const unsubMovies = subscribeMovies((nextMovies) => {
+      setMovies(nextMovies);
     });
 
     const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
@@ -96,11 +108,12 @@ function CinemaApp() {
 
     return () => {
       unsubData();
+      unsubMovies();
       unsubAuth();
     };
   }, []);
 
-  const { route, shareToken } = parseRoute(pathname);
+  const { route, shareToken, movieId } = parseRoute(pathname);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F5F0] text-[#141311]">
@@ -108,13 +121,14 @@ function CinemaApp() {
 
       <main className="flex-1">
         {route === 'home' && (
-          <HomePage show={show} inventory={inventory} onNavigate={navigate} />
+          <HomePage show={show} inventory={inventory} movies={movies} onNavigate={navigate} />
         )}
         {route === 'book' && (
           <BookingPage
             show={show}
             inventory={inventory}
-            initialized={inventoryInitialized}
+            movies={movies}
+            initialMovieId={movieId}
             onBookingComplete={(result) => {
               setRecentConfirmation({
                 bookingId: result.bookingId,
@@ -151,6 +165,7 @@ function CinemaApp() {
             authReady={authReady}
             show={show}
             inventory={inventory}
+            movies={movies}
             initialAuthError={redirectAuthError}
             onClearInitialAuthError={() => setRedirectAuthError(null)}
             onNavigate={navigate}

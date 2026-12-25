@@ -104,7 +104,7 @@
         "shareToken": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "customerName": { "type": "string", "minLength": 2, "maxLength": 80 },
         "mobile": { "type": "string", "minLength": 10, "maxLength": 15 },
-        "category": { "type": "string", "enum": ["PREMIUM_BED", "NORMAL_CHAIR"] },
+        "category": { "type": "string", "enum": ["PREMIUM_BED", "COUPLE_SOFA", "RECLINER", "NORMAL_CHAIR"] },
         "seatLabel": { "type": "string", "minLength": 2, "maxLength": 32 },
         "price": { "type": "integer" },
         "showTitle": { "type": "string", "maxLength": 120 },
@@ -149,7 +149,7 @@
         "bookingId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "qrToken": { "type": "string", "minLength": 32, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "holderName": { "type": "string", "minLength": 2, "maxLength": 80 },
-        "category": { "type": "string", "enum": ["PREMIUM_BED", "NORMAL_CHAIR"] },
+        "category": { "type": "string", "enum": ["PREMIUM_BED", "COUPLE_SOFA", "RECLINER", "NORMAL_CHAIR"] },
         "seatLabel": { "type": "string", "minLength": 2, "maxLength": 32 },
         "price": { "type": "integer" },
         "showTitle": { "type": "string", "maxLength": 120 },
@@ -264,6 +264,44 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["status", "updatedAt"]
+    },
+    "Movie": {
+      "title": "Movie",
+      "description": "Live movie catalog managed by administrators.",
+      "type": "object",
+      "properties": {
+        "movieId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "tagline": { "type": "string", "maxLength": 220 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "durationMins": { "type": "integer" },
+        "language": { "type": "string", "maxLength": 60 },
+        "rating": { "type": "string", "maxLength": 16 },
+        "posterUrl": { "type": "string", "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "supportedScreens": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["movieId", "title", "genre", "durationMins", "language", "rating", "active", "featured", "supportedScreens", "updatedAt"]
+    },
+    "Showtime": {
+      "title": "Showtime",
+      "description": "Per-movie, per-screen, per-date, per-timeSlot live 60-seat inventory and atomic seat locks.",
+      "type": "object",
+      "properties": {
+        "showtimeKey": { "type": "string", "maxLength": 128 },
+        "movieId": { "type": "string", "maxLength": 64 },
+        "movieTitle": { "type": "string", "maxLength": 120 },
+        "screenId": { "type": "string", "enum": ["STANDARD", "LASER_4K", "DOLBY_ATMOS", "OPEN_AIR"] },
+        "showDate": { "type": "string", "maxLength": 20 },
+        "timeSlot": { "type": "string", "enum": ["MORNING", "AFTERNOON", "EVENING", "NIGHT"] },
+        "showTime": { "type": "string", "maxLength": 20 },
+        "capacity": { "type": "integer", "maximum": 60 },
+        "bookedSeats": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["showtimeKey", "movieId", "movieTitle", "screenId", "showDate", "timeSlot", "showTime", "capacity", "bookedSeats", "updatedAt"]
     }
   },
   "firestore": {
@@ -271,9 +309,17 @@
       "schema": { "$ref": "#/entities/ShowConfig" },
       "description": "Show metadata (title, date, time, venue)."
     },
+    "/movies/{movieId}": {
+      "schema": { "$ref": "#/entities/Movie" },
+      "description": "Live movies currently running across auditorium screens."
+    },
+    "/showtimes/{showtimeKey}": {
+      "schema": { "$ref": "#/entities/Showtime" },
+      "description": "Per-showtime 60-seat auditorium inventory and atomic seat reservation locks."
+    },
     "/inventory/{inventoryId}": {
       "schema": { "$ref": "#/entities/Inventory" },
-      "description": "Atomic seat capacity, booked counters, and ticket pricing."
+      "description": "Atomic seat capacity (max 60 total), booked counters, and 4-tier pricing."
     },
     "/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },
@@ -281,7 +327,7 @@
     },
     "/bookings/{bookingId}": {
       "schema": { "$ref": "#/entities/Booking" },
-      "description": "Customer bookings with quantity totals and status."
+      "description": "Customer bookings with quantity totals, seat codes, screen/time metadata, and status."
     },
     "/tickets/{ticketId}": {
       "schema": { "$ref": "#/entities/Ticket" },

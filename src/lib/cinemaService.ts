@@ -16,30 +16,43 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   allocateSeatLabels,
+  buildShowtimeKey,
+  buildTheaterSeats,
   CATEGORY_LABELS,
   evaluateTicketForScan,
   extractQrTokenFromScan,
   formatTimestamp,
   generateReadableId,
   generateSecureToken,
+  getDynamicSeatSections,
+  getScreenType,
+  getSeatPrice,
+  getTimeSlot,
   validateBookingRequest,
+  validateSeatBookingRequest,
 } from './cinemaRules';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_INVENTORY,
+  DEFAULT_MOVIES,
   DEFAULT_SHOW,
+  MAX_THEATER_CAPACITY,
   type AdminRole,
   type AdminUserRecord,
   type BookingRecord,
   type GoogleSheetsStatus,
   type Inventory,
+  type MovieRecord,
   type PaymentStatus,
   type ScanHistoryRecord,
   type ScanVerificationOutcome,
+  type ScreenTypeId,
   type ShowConfig,
+  type ShowtimeInventory,
   type SyncQueueRecord,
   type TicketPass,
   type TicketRecord,
+  type TimeSlotId,
 } from '../types/cinema';
 
 const SHOW_DOC = 'current';
@@ -155,10 +168,434 @@ export async function ensureDefaultConfigIfAdmin(): Promise<void> {
         ...DEFAULT_INVENTORY,
         updatedAt: serverTimestamp(),
       });
+    } else {
+      const existingInv = invSnap.data() as Inventory;
+      if (existingInv.coupleSofasTotal === undefined && existingInv.reclinersTotal === undefined) {
+        await setDoc(invRef, {
+          ...DEFAULT_INVENTORY,
+          ...existingInv,
+          premiumBedsTotal: Math.max(existingInv.premiumBedsBooked || 0, 8),
+          coupleSofasTotal: 10,
+          coupleSofasBooked: 0,
+          coupleSofaPrice: 70,
+          reclinersTotal: 12,
+          reclinersBooked: 0,
+          reclinerPrice: 60,
+          normalChairsTotal: Math.max(existingInv.normalChairsBooked || 0, 30),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
+    await ensureDefaultMoviesIfAdmin();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'shows/current');
   }
+}
+
+export function subscribeMovies(
+  onUpdate: (movies: MovieRecord[]) => void,
+  onError?: (err: Error) => void,
+): () => void {
+  return onSnapshot(
+    query(collection(db, 'movies'), limit(30)),
+    (snap) => {
+      if (snap.empty) {
+        onUpdate(DEFAULT_MOVIES);
+        return;
+      }
+      const list = snap.docs.map((d) => d.data() as MovieRecord);
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Movies listener error:', err);
+      onUpdate(DEFAULT_MOVIES);
+      if (onError) onError(err);
+    },
+  );
+}
+
+export async function ensureDefaultMoviesIfAdmin(): Promise<void> {
+  const existing = await getDocs(query(collection(db, 'movies'), limit(1)));
+  if (!existing.empty) return;
+  for (const movie of DEFAULT_MOVIES) {
+    await setDoc(doc(db, 'movies', movie.movieId), {
+      ...movie,
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+export async function saveMovieRecord(movie: MovieRecord): Promise<void> {
+  const cleanId =
+    movie.movieId
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48) || generateReadableId('MOV').toLowerCase();
+  await setDoc(doc(db, 'movies', cleanId), {
+    movieId: cleanId,
+    title: movie.title.trim().slice(0, 100),
+    tagline: movie.tagline.trim().slice(0, 220),
+    genre: movie.genre.trim().slice(0, 80) || 'Feature Film',
+    durationMins: Math.max(30, Math.min(300, Math.floor(movie.durationMins || 120))),
+    language: movie.language.trim().slice(0, 60) || 'English',
+    rating: movie.rating.trim().slice(0, 16) || 'UA',
+    posterUrl: (movie.posterUrl || DEFAULT_MOVIES[0].posterUrl).trim().slice(0, 400),
+    active: Boolean(movie.active),
+    featured: Boolean(movie.featured),
+    supportedScreens:
+      movie.supportedScreens && movie.supportedScreens.length > 0
+        ? movie.supportedScreens.slice(0, 4)
+        : ['STANDARD'],
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteMovieRecord(movieId: string): Promise<void> {
+  const { deleteDoc } = await import('firebase/firestore');
+  await deleteDoc(doc(db, 'movies', movieId));
+}
+
+export function subscribeShowtimeInventory(
+  showtimeKey: string,
+  defaults: {
+    movieId: string;
+    movieTitle: string;
+    screenId: ScreenTypeId;
+    showDate: string;
+    timeSlot: TimeSlotId;
+    showTime: string;
+  },
+  onUpdate: (data: ShowtimeInventory) => void,
+): () => void {
+  return onSnapshot(
+    doc(db, 'showtimes', showtimeKey),
+    (snap) => {
+      if (snap.exists()) {
+        onUpdate(snap.data() as ShowtimeInventory);
+      } else {
+        onUpdate({
+          showtimeKey,
+          ...defaults,
+          capacity: MAX_THEATER_CAPACITY,
+          bookedSeats: [],
+        });
+      }
+    },
+    () => {
+      onUpdate({
+        showtimeKey,
+        ...defaults,
+        capacity: MAX_THEATER_CAPACITY,
+        bookedSeats: [],
+      });
+    },
+  );
+}
+
+/**
+ * Atomic seat-map booking transaction for live movies, screen types, and morning/afternoon/evening/night slots.
+ * Hard-enforces the 60-member theater limit and guarantees two guests cannot reserve the exact same seat.
+ */
+export async function createSeatBooking(input: {
+  movie: MovieRecord;
+  screenId: ScreenTypeId;
+  showDate: string;
+  timeSlot: TimeSlotId;
+  selectedSeatCodes: string[];
+  customerName: string;
+  mobile: string;
+  inventoryConfig?: Inventory;
+}): Promise<{
+  bookingId: string;
+  totalAmount: number;
+  passes: TicketPass[];
+  show: ShowConfig;
+}> {
+  const screen = getScreenType(input.screenId);
+  const slot = getTimeSlot(input.timeSlot);
+  const showtimeKey = buildShowtimeKey(input.movie.movieId, input.screenId, input.showDate, input.timeSlot);
+  const showtimeRef = doc(db, 'showtimes', showtimeKey);
+  const sections = getDynamicSeatSections(input.inventoryConfig || DEFAULT_INVENTORY);
+  const allSeats = buildTheaterSeats(sections);
+
+  const customerId = generateReadableId('CST');
+  const bookingId = generateReadableId('BKG');
+  const trimmedName = input.customerName.trim();
+  const trimmedMobile = input.mobile.trim();
+  const venue = `${screen.name} · Mini Cinema`;
+  const activeShow: ShowConfig = {
+    showId: showtimeKey,
+    title: input.movie.title,
+    subtitle: input.movie.tagline,
+    showDate: input.showDate,
+    showTime: slot.time,
+    venue,
+  };
+
+  let createdPasses: TicketPass[] = [];
+  let computedTotal = 0;
+  const syncEventsPayload: {
+    eventId: string;
+    entityType: 'BOOKING' | 'TICKET';
+    entityId: string;
+    payload: Record<string, unknown>;
+  }[] = [];
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const stSnap = await tx.get(showtimeRef);
+      const currentSt: ShowtimeInventory = stSnap.exists()
+        ? (stSnap.data() as ShowtimeInventory)
+        : {
+            showtimeKey,
+            movieId: input.movie.movieId,
+            movieTitle: input.movie.title,
+            screenId: input.screenId,
+            showDate: input.showDate,
+            timeSlot: input.timeSlot,
+            showTime: slot.time,
+            capacity: MAX_THEATER_CAPACITY,
+            bookedSeats: [],
+          };
+
+      const check = validateSeatBookingRequest(currentSt, allSeats, {
+        customerName: trimmedName,
+        mobile: trimmedMobile,
+        selectedSeatCodes: input.selectedSeatCodes,
+      });
+      if (!check.valid) {
+        throw new Error(check.error);
+      }
+
+      const selectedSeats = check.selectedSeats;
+      const newCodes = selectedSeats.map((s) => s.code);
+      const nextBookedSeats = [...currentSt.bookedSeats, ...newCodes];
+
+      const qty = {
+        PREMIUM_BED: 0,
+        COUPLE_SOFA: 0,
+        RECLINER: 0,
+        NORMAL_CHAIR: 0,
+      };
+      computedTotal = 0;
+      for (const s of selectedSeats) {
+        qty[s.category] += 1;
+        computedTotal += getSeatPrice(s, input.screenId);
+      }
+
+      const nowParts = formatTimestamp(new Date().toISOString());
+
+      // Atomically lock seats inside /showtimes/{showtimeKey} (capped at 60 members)
+      if (stSnap.exists()) {
+        tx.update(showtimeRef, {
+          bookedSeats: nextBookedSeats,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(showtimeRef, {
+          showtimeKey,
+          movieId: input.movie.movieId,
+          movieTitle: input.movie.title.slice(0, 120),
+          screenId: input.screenId,
+          showDate: input.showDate,
+          timeSlot: input.timeSlot,
+          showTime: slot.time,
+          capacity: MAX_THEATER_CAPACITY,
+          bookedSeats: nextBookedSeats,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(doc(db, 'customers', customerId), {
+        customerId,
+        name: trimmedName,
+        mobile: trimmedMobile,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'bookings', bookingId), {
+        bookingId,
+        customerId,
+        customerName: trimmedName,
+        mobile: trimmedMobile,
+        showId: showtimeKey,
+        showTitle: input.movie.title.slice(0, 120),
+        showDate: input.showDate,
+        showTime: slot.time,
+        movieId: input.movie.movieId,
+        screenId: input.screenId,
+        screenLabel: screen.name,
+        timeSlot: input.timeSlot,
+        timeSlotLabel: slot.label,
+        showtimeKey,
+        seatCodes: newCodes,
+        premiumBedQty: qty.PREMIUM_BED,
+        coupleSofaQty: qty.COUPLE_SOFA,
+        reclinerQty: qty.RECLINER,
+        normalChairQty: qty.NORMAL_CHAIR,
+        totalTickets: selectedSeats.length,
+        totalAmount: computedTotal,
+        paymentStatus: 'PAY_AT_COUNTER',
+        bookingStatus: 'CONFIRMED',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const bookingSyncEventId = generateReadableId('SYN');
+      const bookingPayload = {
+        bookingId,
+        customerName: trimmedName,
+        mobile: trimmedMobile,
+        bookingDate: nowParts.combined,
+        showDate: input.showDate,
+        showTime: `${slot.label} (${slot.displayTime})`,
+        premiumBedQty: qty.PREMIUM_BED,
+        normalChairQty: qty.NORMAL_CHAIR,
+        totalTickets: selectedSeats.length,
+        totalAmount: computedTotal,
+        paymentStatus: 'PAY_AT_COUNTER',
+        bookingStatus: 'CONFIRMED',
+      };
+      tx.set(doc(db, 'sync_queue', bookingSyncEventId), {
+        eventId: bookingSyncEventId,
+        entityType: 'BOOKING',
+        entityId: bookingId,
+        payload: bookingPayload,
+        status: 'PENDING',
+        attempts: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      syncEventsPayload.push({
+        eventId: bookingSyncEventId,
+        entityType: 'BOOKING',
+        entityId: bookingId,
+        payload: bookingPayload,
+      });
+
+      const passes: TicketPass[] = [];
+      for (const seat of selectedSeats) {
+        const ticketId = generateReadableId('TKT');
+        const qrToken = generateSecureToken(24);
+        const shareToken = generateSecureToken(24);
+        const seatPrice = getSeatPrice(seat, input.screenId);
+        const seatLabel = `${seat.code} · ${CATEGORY_LABELS[seat.category]}`;
+
+        tx.set(doc(db, 'tickets', ticketId), {
+          ticketId,
+          bookingId,
+          qrToken,
+          shareToken,
+          customerName: trimmedName,
+          mobile: trimmedMobile,
+          category: seat.category,
+          seatLabel,
+          seatCode: seat.code,
+          price: seatPrice,
+          showTitle: input.movie.title.slice(0, 120),
+          showDate: input.showDate,
+          showTime: slot.time,
+          movieId: input.movie.movieId,
+          screenLabel: screen.name,
+          timeSlotLabel: slot.label,
+          showtimeKey,
+          status: 'UNUSED',
+          paymentStatus: 'PAY_AT_COUNTER',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'qr_tokens', qrToken), {
+          qrToken,
+          ticketId,
+          bookingId,
+          status: 'UNUSED',
+          updatedAt: serverTimestamp(),
+        });
+
+        const passData: TicketPass = {
+          shareToken,
+          ticketId,
+          bookingId,
+          qrToken,
+          holderName: trimmedName,
+          category: seat.category,
+          seatLabel,
+          price: seatPrice,
+          showTitle: input.movie.title.slice(0, 120),
+          showDate: input.showDate,
+          showTime: slot.time,
+          venue,
+          screenLabel: screen.name,
+          timeSlotLabel: slot.label,
+          status: 'UNUSED',
+          paymentStatus: 'PAY_AT_COUNTER',
+        };
+        tx.set(doc(db, 'ticket_passes', shareToken), {
+          ...passData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        passes.push(passData);
+
+        const ticketSyncEventId = generateReadableId('SYN');
+        const ticketPayload = {
+          ticketId,
+          bookingId,
+          customerName: trimmedName,
+          category: seat.category,
+          categoryLabel: `${CATEGORY_LABELS[seat.category]} (${seat.code})`,
+          price: seatPrice,
+          status: 'UNUSED',
+          generatedDate: nowParts.combined,
+          scanDate: '',
+          cancellationStatus: 'ACTIVE',
+        };
+        tx.set(doc(db, 'sync_queue', ticketSyncEventId), {
+          eventId: ticketSyncEventId,
+          entityType: 'TICKET',
+          entityId: ticketId,
+          payload: ticketPayload,
+          status: 'PENDING',
+          attempts: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        syncEventsPayload.push({
+          eventId: ticketSyncEventId,
+          entityType: 'TICKET',
+          entityId: ticketId,
+          payload: ticketPayload,
+        });
+      }
+
+      createdPasses = passes;
+    });
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, 'bookings');
+  }
+
+  saveRecentPassesLocally(createdPasses);
+
+  void fetch('/api/sheets/sync-booking', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ events: syncEventsPayload }),
+  }).catch(() => {
+    // Queue stays PENDING for Admin retry
+  });
+
+  return {
+    bookingId,
+    totalAmount: computedTotal,
+    passes: createdPasses,
+    show: activeShow,
+  };
 }
 
 export function subscribeTicketPass(
@@ -950,6 +1387,13 @@ export async function cancelTicket(ticketId: string): Promise<void> {
       throw new Error(`Cannot cancel a ticket with status ${ticket.status}.`);
     }
 
+    let stRef: ReturnType<typeof doc> | null = null;
+    let stSnap: Awaited<ReturnType<typeof tx.get>> | null = null;
+    if (ticket.showtimeKey && ticket.seatCode) {
+      stRef = doc(db, 'showtimes', ticket.showtimeKey);
+      stSnap = await tx.get(stRef);
+    }
+
     tx.update(ticketRef, {
       status: 'CANCELLED',
       cancelledAt: serverTimestamp(),
@@ -965,7 +1409,16 @@ export async function cancelTicket(ticketId: string): Promise<void> {
       updatedAt: serverTimestamp(),
     });
 
-    if (invSnap.exists()) {
+    if (stRef && stSnap) {
+      if (stSnap.exists()) {
+        const stData = stSnap.data() as ShowtimeInventory;
+        const remainingSeats = (stData.bookedSeats || []).filter((c) => c !== ticket.seatCode);
+        tx.update(stRef, {
+          bookedSeats: remainingSeats,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (invSnap.exists()) {
       const inv = invSnap.data() as Inventory;
       const nextBeds =
         ticket.category === 'PREMIUM_BED'
@@ -984,7 +1437,7 @@ export async function cancelTicket(ticketId: string): Promise<void> {
       const invSyncId = generateReadableId('SYN');
       const isBed = ticket.category === 'PREMIUM_BED';
       const invPayload = {
-        categoryName: isBed ? 'Premium Bed' : 'Normal Chair',
+        categoryName: CATEGORY_LABELS[ticket.category],
         totalCapacity: isBed ? inv.premiumBedsTotal : inv.normalChairsTotal,
         bookedQuantity: isBed ? nextBeds : nextChairs,
         usedQuantity: 0,
@@ -1076,9 +1529,24 @@ export async function updateBookingPaymentStatus(
 export async function saveInventorySettings(settings: {
   premiumBedsTotal: number;
   premiumBedPrice: number;
+  coupleSofasTotal: number;
+  coupleSofaPrice: number;
+  reclinersTotal: number;
+  reclinerPrice: number;
   normalChairsTotal: number;
   normalChairPrice: number;
 }): Promise<void> {
+  const sum =
+    Math.floor(settings.premiumBedsTotal) +
+    Math.floor(settings.coupleSofasTotal) +
+    Math.floor(settings.reclinersTotal) +
+    Math.floor(settings.normalChairsTotal);
+  if (sum > MAX_THEATER_CAPACITY) {
+    throw new Error(
+      `Total auditorium seats (${sum}) cannot exceed the ${MAX_THEATER_CAPACITY}-member theater limit.`,
+    );
+  }
+
   const invRef = doc(db, 'inventory', INVENTORY_DOC);
   await runTransaction(db, async (tx) => {
     const snap = await tx.get(invRef);
@@ -1086,6 +1554,18 @@ export async function saveInventorySettings(settings: {
     if (settings.premiumBedsTotal < current.premiumBedsBooked) {
       throw new Error(
         `Cannot reduce Premium Bed capacity below ${current.premiumBedsBooked} already booked.`,
+      );
+    }
+    const sofasBooked = current.coupleSofasBooked ?? 0;
+    if (settings.coupleSofasTotal < sofasBooked) {
+      throw new Error(
+        `Cannot reduce Couple Sofa capacity below ${sofasBooked} already booked.`,
+      );
+    }
+    const reclinersBooked = current.reclinersBooked ?? 0;
+    if (settings.reclinersTotal < reclinersBooked) {
+      throw new Error(
+        `Cannot reduce Recliner capacity below ${reclinersBooked} already booked.`,
       );
     }
     if (settings.normalChairsTotal < current.normalChairsBooked) {
@@ -1097,6 +1577,10 @@ export async function saveInventorySettings(settings: {
       ...current,
       premiumBedsTotal: Math.floor(settings.premiumBedsTotal),
       premiumBedPrice: Math.floor(settings.premiumBedPrice),
+      coupleSofasTotal: Math.floor(settings.coupleSofasTotal),
+      coupleSofaPrice: Math.floor(settings.coupleSofaPrice),
+      reclinersTotal: Math.floor(settings.reclinersTotal),
+      reclinerPrice: Math.floor(settings.reclinerPrice),
       normalChairsTotal: Math.floor(settings.normalChairsTotal),
       normalChairPrice: Math.floor(settings.normalChairPrice),
       updatedAt: serverTimestamp(),
