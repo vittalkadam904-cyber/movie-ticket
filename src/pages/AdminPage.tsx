@@ -36,8 +36,10 @@ import {
   updateBookingPaymentStatus,
   updateTicketPaymentStatus,
 } from '../lib/cinemaService';
-import { signInWithGoogle, signOutUser } from '../lib/firebase';
+import { formatAuthError, signInWithGoogle, signInWithGoogleRedirect, signOutUser } from '../lib/firebase';
+import { isLikelyInAppBrowser, type AuthErrorInfo } from '../lib/authErrors';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { AuthErrorNotice } from '../components/AuthErrorNotice';
 
 interface AdminPageProps {
   user: User | null;
@@ -45,6 +47,8 @@ interface AdminPageProps {
   authReady: boolean;
   show: ShowConfig;
   inventory: Inventory;
+  initialAuthError?: AuthErrorInfo | null;
+  onClearInitialAuthError?: () => void;
   onNavigate: (path: string) => void;
 }
 
@@ -56,10 +60,15 @@ export function AdminPage({
   authReady,
   show,
   inventory,
+  initialAuthError = null,
+  onClearInitialAuthError,
   onNavigate,
 }: AdminPageProps) {
   const [signingIn, setSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<AuthErrorInfo | null>(null);
+  const activeAuthError = authError || initialAuthError;
+  const inAppBrowser =
+    typeof navigator !== 'undefined' && isLikelyInAppBrowser(navigator.userAgent);
   const [tab, setTab] = useState<AdminTab>('bookings');
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -188,11 +197,24 @@ export function AdminPage({
   const handleSignIn = async () => {
     setSigningIn(true);
     setAuthError(null);
+    onClearInitialAuthError?.();
     try {
       await signInWithGoogle();
-    } catch {
-      setAuthError('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
+    } catch (err) {
+      setAuthError(formatAuthError(err));
     } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleRedirectSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    onClearInitialAuthError?.();
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setAuthError(formatAuthError(err));
       setSigningIn(false);
     }
   };
@@ -304,14 +326,23 @@ export function AdminPage({
             ? `Signed in as ${user.email}, which does not have administrator or scanning permissions.`
             : 'Sign in with your authorized administrator Google account to manage bookings, inventory, QR scans, and Google Sheets synchronization.'}
         </p>
-        {authError && (
-          <p className="mb-5 text-xs text-[#8C3535] bg-[#F6EEEE] border border-[#E2C8C8] px-4 py-3">
-            {authError}
-          </p>
+        {activeAuthError && (
+          <AuthErrorNotice
+            error={activeAuthError}
+            onTryRedirect={() => void handleRedirectSignIn()}
+            disabled={signingIn}
+          />
         )}
         <div className="flex flex-col gap-3 items-center">
           {!user ? (
-            <GoogleSignInButton onClick={handleSignIn} disabled={signingIn} />
+            <>
+              <GoogleSignInButton onClick={handleSignIn} disabled={signingIn} />
+              {inAppBrowser && (
+                <p className="mt-2 text-[11px] text-[#63605A] leading-relaxed max-w-xs">
+                  Tip: If Google Sign-In is blocked inside this app, tap the menu (⋮) and choose &ldquo;Open in Chrome&rdquo; or Safari.
+                </p>
+              )}
+            </>
           ) : (
             <button
               type="button"

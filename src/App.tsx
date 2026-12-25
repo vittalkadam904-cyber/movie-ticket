@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, testFirestoreConnection } from './lib/firebase';
+import { auth, completeGoogleRedirectSignIn, testFirestoreConnection } from './lib/firebase';
+import type { AuthErrorInfo } from './lib/authErrors';
 import {
   getUserRole,
   subscribeShowAndInventory,
@@ -42,6 +43,7 @@ function CinemaApp() {
   const [user, setUser] = useState<User | null>(null);
   const [role, setRole] = useState<AdminRole | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [redirectAuthError, setRedirectAuthError] = useState<AuthErrorInfo | null>(null);
 
   const [recentConfirmation, setRecentConfirmation] = useState<{
     bookingId: string;
@@ -65,6 +67,11 @@ function CinemaApp() {
 
   useEffect(() => {
     void testFirestoreConnection();
+
+    // Surface any error returning from signInWithRedirect on mobile/deployed browsers.
+    void completeGoogleRedirectSignIn().then(({ error }) => {
+      if (error) setRedirectAuthError(error);
+    });
 
     const unsubData = subscribeShowAndInventory(({ show: s, inventory: i, initialized }) => {
       setShow(s);
@@ -132,6 +139,8 @@ function CinemaApp() {
             user={user}
             role={role}
             authReady={authReady}
+            initialAuthError={redirectAuthError}
+            onClearInitialAuthError={() => setRedirectAuthError(null)}
             onNavigate={navigate}
           />
         )}
@@ -142,6 +151,8 @@ function CinemaApp() {
             authReady={authReady}
             show={show}
             inventory={inventory}
+            initialAuthError={redirectAuthError}
+            onClearInitialAuthError={() => setRedirectAuthError(null)}
             onNavigate={navigate}
           />
         )}

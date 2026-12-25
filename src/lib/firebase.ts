@@ -1,8 +1,10 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -12,6 +14,7 @@ import {
   getFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { describeAuthError, extractAuthErrorCode, type AuthErrorInfo } from './authErrors';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -91,9 +94,43 @@ export function parseFriendlyError(error: unknown): string {
   return error.message;
 }
 
-export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export function formatAuthError(error: unknown): AuthErrorInfo {
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  return describeAuthError(error, hostname);
+}
+
+export async function signInWithGoogle(): Promise<User | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (error) {
+    const code = extractAuthErrorCode(error);
+    // On mobile browsers or in-app webviews that block popups, fall back to redirect sign-in.
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function signInWithGoogleRedirect(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider);
+}
+
+export async function completeGoogleRedirectSignIn(): Promise<{
+  user: User | null;
+  error: AuthErrorInfo | null;
+}> {
+  try {
+    const result = await getRedirectResult(auth);
+    return { user: result?.user ?? null, error: null };
+  } catch (error) {
+    return { user: null, error: formatAuthError(error) };
+  }
 }
 
 export async function signOutUser(): Promise<void> {
